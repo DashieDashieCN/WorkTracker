@@ -1,3 +1,4 @@
+import threading
 import json
 import os
 import sys
@@ -10,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.2.0"
+APP_VERSION = "1.2.1"
 
 CURRENT_SCHEMA_VERSION = 3
 
@@ -146,6 +147,33 @@ def db_path() -> str:
         except Exception:
             pass
     return os.path.join(app_data_dir(), "work_tracker_data.db")
+
+
+_main_log_lock = threading.Lock()
+
+
+def main_log_path() -> str:
+    dbp = os.path.abspath(db_path())
+    return os.path.join(os.path.dirname(dbp), "main_process.log")
+
+
+def log_main_event(category: str, message: str):
+    try:
+        now = datetime.now()
+        ts = now.strftime("%Y-%m-%d %H:%M:%S.") + f"{now.microsecond // 1000:03d}"
+        line = f"[{ts}] [{category}] {message}\n"
+
+        path = main_log_path()
+        folder = os.path.dirname(path)
+        if folder:
+            os.makedirs(folder, exist_ok=True)
+
+        with _main_log_lock:
+            with open(path, "a", encoding="utf-8") as f:
+                f.write(line)
+                f.flush()
+    except Exception:
+        pass
 
 
 def set_db_path(path: str):

@@ -53,7 +53,7 @@ from tracker_core import (
     week_start_date, fmt_delta_compact,
     split_intervals_by_day, total_in_range,
     CURRENT_SCHEMA_VERSION,
-    set_db_path,
+    set_db_path, log_main_event, main_log_path,
 )
 
 try:
@@ -4507,6 +4507,7 @@ class WorkerManager(QObject):
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.check_workers)
         self.timer.start(3000)
+        log_main_event("WORKER_MANAGER", f"初始化，日志文件: {main_log_path()}")
 
     def _worker_cmd(self, task_id: int):
         if getattr(sys, "frozen", False):
@@ -4519,7 +4520,13 @@ class WorkerManager(QObject):
         if p is not None and p.poll() is None:
             return
         if p is not None:
+            old_pid = p.pid
+            old_rc = p.returncode
             self.procs.pop(task_id, None)
+            log_main_event(
+                "WORKER_EXIT",
+                f"任务 {task_id} 旧 worker 已结束 pid={old_pid} returncode={old_rc}，准备重启"
+            )
 
         cmd = self._worker_cmd(task_id)
         kwargs = {}
@@ -4528,23 +4535,58 @@ class WorkerManager(QObject):
             kwargs["stdout"] = subprocess.DEVNULL
             kwargs["stderr"] = subprocess.DEVNULL
         try:
-            self.procs[task_id] = subprocess.Popen(cmd, **kwargs)
-        except Exception:
-            pass
+            p = subprocess.Popen(cmd, **kwargs)
+            self.procs[task_id] = p
+            log_main_event(
+                "WORKER_START",
+                f"任务 {task_id} worker 启动 pid={p.pid} cmd={' '.join(cmd)}"
+            )
+        except Exception as e:
+            log_main_event(
+                "WORKER_START_ERROR",
+                f"任务 {task_id} worker 启动失败: {e}"
+            )
 
     def stop_worker(self, task_id: int):
         p = self.procs.pop(task_id, None)
         if p is None:
             return
+
+        pid = p.pid
         try:
             if p.poll() is None:
+                log_main_event("WORKER_STOP", f"任务 {task_id} 请求停止 worker pid={pid}")
                 p.terminate()
                 try:
                     p.wait(timeout=3)
+                    log_main_event(
+                        "WORKER_STOPPED",
+                        f"任务 {task_id} worker 已退出 pid={pid} returncode={p.returncode}"
+                    )
                 except Exception:
+                    log_main_event(
+                        "WORKER_KILL",
+                        f"任务 {task_id} worker 未在 3 秒内退出，强制结束 pid={pid}"
+                    )
                     p.kill()
-        except Exception:
-            pass
+                    try:
+                        p.wait(timeout=2)
+                    except Exception:
+                        pass
+                    log_main_event(
+                        "WORKER_KILLED",
+                        f"任务 {task_id} worker 强制结束 pid={pid} returncode={p.returncode}"
+                    )
+            else:
+                log_main_event(
+                    "WORKER_STOPPED",
+                    f"任务 {task_id} worker 此前已退出 pid={pid} returncode={p.returncode}"
+                )
+        except Exception as e:
+            log_main_event(
+                "WORKER_STOP_ERROR",
+                f"任务 {task_id} 停止 worker pid={pid} 出错: {e}"
+            )
 
     def sync(self, tasks):
         ids = {t["id"] for t in tasks}
@@ -4557,14 +4599,28 @@ class WorkerManager(QObject):
     def check_workers(self):
         for tid, p in list(self.procs.items()):
             if p.poll() is not None:
+                pid = p.pid
+                rc = p.returncode
                 self.procs.pop(tid, None)
+                log_main_event(
+                    "WORKER_UNEXPECTED_EXIT",
+                    f"任务 {tid} worker 意外退出 pid={pid} returncode={rc}"
+                )
                 try:
                     if self.db.get_task(tid) is not None:
+                        log_main_event(
+                            "WORKER_RESTART",
+                            f"任务 {tid} worker 自动重启"
+                        )
                         self.start_worker(tid)
-                except Exception:
-                    pass
+                except Exception as e:
+                    log_main_event(
+                        "WORKER_RESTART_ERROR",
+                        f"任务 {tid} worker 自动重启检查失败: {e}"
+                    )
 
     def stop_all(self):
+        log_main_event("WORKER_MANAGER", "停止所有 worker")
         for tid in list(self.procs.keys()):
             self.stop_worker(tid)
 
@@ -5087,6 +5143,11 @@ class MainWindow(QMainWindow):
                 return
             migrate = (clicked == btn_migrate)
 
+        log_main_event(
+            "DB_MIGRATE",
+            f"数据库位置变更: old={old_db_path} new={new_db_path} migrate={migrate}"
+        )
+
         try:
             self.worker_manager.stop_all()
         except Exception:
@@ -5126,6 +5187,7 @@ class MainWindow(QMainWindow):
         self.restart_application()
 
     def restart_application(self):
+        log_main_event("APP_RESTART", "准备重启主进程")
         try:
             self.worker_manager.stop_all()
         except Exception:
@@ -5234,11 +5296,14 @@ class MainWindow(QMainWindow):
 
 
 def main_gui():
+    log_main_event("MAIN_START", f"主进程启动 pid={os.getpid()} argv={sys.argv}")
+
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
 
     single = SingleInstance()
     if not single.try_acquire():
+        log_main_event("SINGLE_INSTANCE", "检测到已有实例，当前进程退出")
         return
 
     db = DB(db_path())
@@ -5269,9 +5334,18 @@ def main_gui():
     single.show_requested.connect(win.show_normal)
     win.show()
 
+    log_main_event("MAIN_READY", f"主窗口已显示，数据库={db.path}")
+
     rc = app.exec()
+
+    log_main_event("MAIN_EXIT", f"主循环结束 rc={rc}，开始清理")
     worker_manager.stop_all()
     idle_monitor.stop()
+    try:
+        db.close()
+    except Exception:
+        pass
+    log_main_event("MAIN_STOPPED", "主进程退出完成")
     sys.exit(rc)
 
 
