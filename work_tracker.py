@@ -10,7 +10,6 @@ def main():
         except Exception:
             print("missing task id", file=sys.stderr)
             sys.exit(2)
-
         from worker import run_task_worker
         run_task_worker(task_id)
         return

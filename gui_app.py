@@ -4499,6 +4499,30 @@ class DialogTitleBarFilter(QObject):
                 pass
         return super().eventFilter(obj, event)
 
+
+def _get_real_exe_path() -> str:
+    if os.name == "nt":
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, 32768)
+            if n > 0 and buf.value and os.path.isfile(buf.value):
+                return os.path.abspath(buf.value)
+        except Exception:
+            pass
+
+    candidates = []
+    if sys.argv:
+        candidates.append(os.path.abspath(sys.argv[0]))
+    exe = getattr(sys, "executable", "") or ""
+    if exe:
+        candidates.append(os.path.abspath(exe))
+
+    for p in candidates:
+        if p and os.path.isfile(p):
+            return p
+    return candidates[0] if candidates else ""
+
+
 class WorkerManager(QObject):
     def __init__(self, db: DB, parent=None):
         super().__init__(parent)
@@ -4510,8 +4534,17 @@ class WorkerManager(QObject):
         log_main_event("WORKER_MANAGER", f"初始化，日志文件: {main_log_path()}")
 
     def _worker_cmd(self, task_id: int):
-        if getattr(sys, "frozen", False):
-            return [sys.executable, "--worker", str(task_id)]
+        is_packaged = (
+            getattr(sys, "frozen", False)
+            or "__compiled__" in globals()
+            or getattr(sys, "compiled", False)
+            or (sys.argv and os.path.abspath(sys.argv[0]).lower().endswith(".exe"))
+        )
+
+        if is_packaged:
+            exe_path = _get_real_exe_path()
+            return [exe_path, "--worker", str(task_id)]
+
         entry = os.path.abspath(sys.argv[0])
         return [sys.executable, entry, "--worker", str(task_id)]
 
@@ -4529,22 +4562,43 @@ class WorkerManager(QObject):
             )
 
         cmd = self._worker_cmd(task_id)
+        exe_path = cmd[0] if cmd else ""
+
+        if not exe_path or not os.path.isfile(exe_path):
+            log_main_event(
+                "WORKER_START_ERROR",
+                f"任务 {task_id} worker 可执行文件不存在: cmd={cmd!r} "
+                f"sys.argv={sys.argv!r} sys.executable={getattr(sys, 'executable', '')!r} "
+                f"compiled={'__compiled__' in globals()}"
+            )
+            return
+
         kwargs = {}
         if os.name == "nt":
             kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
             kwargs["stdout"] = subprocess.DEVNULL
             kwargs["stderr"] = subprocess.DEVNULL
+
+        cwd = os.path.dirname(exe_path)
+        if cwd and os.path.isdir(cwd):
+            kwargs["cwd"] = cwd
+
+        env = os.environ.copy()
+        env["NUITKA_LAUNCH_TOKEN"] = "1"
+        kwargs["env"] = env
+
         try:
             p = subprocess.Popen(cmd, **kwargs)
             self.procs[task_id] = p
             log_main_event(
                 "WORKER_START",
-                f"任务 {task_id} worker 启动 pid={p.pid} cmd={' '.join(cmd)}"
+                f"任务 {task_id} worker 启动 pid={p.pid} cwd={cwd!r} cmd={cmd!r}"
             )
         except Exception as e:
             log_main_event(
                 "WORKER_START_ERROR",
-                f"任务 {task_id} worker 启动失败: {e}"
+                f"任务 {task_id} worker 启动失败: {e} cmd={cmd!r} cwd={cwd!r} "
+                f"exe_exists={os.path.isfile(exe_path)} cwd_exists={os.path.isdir(cwd)}"
             )
 
     def stop_worker(self, task_id: int):
@@ -4608,10 +4662,7 @@ class WorkerManager(QObject):
                 )
                 try:
                     if self.db.get_task(tid) is not None:
-                        log_main_event(
-                            "WORKER_RESTART",
-                            f"任务 {tid} worker 自动重启"
-                        )
+                        log_main_event("WORKER_RESTART", f"任务 {tid} worker 自动重启")
                         self.start_worker(tid)
                 except Exception as e:
                     log_main_event(
