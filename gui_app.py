@@ -14,11 +14,11 @@ import psutil
 
 from PySide6.QtCore import (
     Qt, QTimer, QSize, QFileInfo, QPointF, QRectF, QEvent,
-    QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess
+    QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QFont, QAction, QPalette,
-    QPen, QPainterPath, QPolygonF, QCursor
+    QPen, QPainterPath, QPolygonF, QCursor, QDesktopServices
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFrame,
@@ -54,6 +54,7 @@ from tracker_core import (
     split_intervals_by_day, total_in_range,
     CURRENT_SCHEMA_VERSION,
     set_db_path, log_main_event, main_log_path,
+    log_main_event, main_log_path, logs_dir, cleanup_old_logs,
 )
 
 try:
@@ -634,6 +635,7 @@ ICON_ALIASES = {
     "mdi.weather-night": ["mdi.weather-night"],
     "mdi.lock": ["mdi.lock"],
     "mdi.lock-open": ["mdi.lock-open"],
+    "mdi.folder-open": ["mdi.folder-open", "mdi.folder"],
 }
 
 
@@ -848,6 +850,19 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(stroke_pen(5.0))
         p.drawArc(QRectF(20, 10, 24, 28), 20 * 16, 160 * 16)
+
+    elif key in ("folder-open", "folder"):
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        path = QPainterPath()
+        path.moveTo(10, 18)
+        path.lineTo(26, 18)
+        path.lineTo(32, 24)
+        path.lineTo(54, 24)
+        path.lineTo(54, 50)
+        path.lineTo(10, 50)
+        path.closeSubpath()
+        p.drawPath(path)
 
     elif key == "file":
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1578,7 +1593,7 @@ class SettingsDialog(QDialog):
         self.db = db
         self.selected_db_dir = None
         self.setWindowTitle("设置")
-        self.resize(620, 560)
+        self.resize(620, 640)
 
         t = theme()
         self.setStyleSheet(f"""
@@ -1586,45 +1601,58 @@ class SettingsDialog(QDialog):
                 background: {t['bg']};
             }}
             QLabel {{
-                font-size: 15px;
+                font-size: 14px;
                 color: {t['text']};
             }}
-            QComboBox {{
-                font-size: 15px;
-                min-height: 38px;
-                padding: 4px 30px 4px 10px;
+            QLineEdit, QComboBox, QSpinBox {{
+                font-size: 14px;
+                min-height: 30px;
+                padding: 2px 8px;
             }}
             QCheckBox {{
-                font-size: 15px;
-                spacing: 10px;
+                font-size: 14px;
+                spacing: 8px;
             }}
             QCheckBox::indicator {{
-                width: 20px;
-                height: 20px;
+                width: 18px;
+                height: 18px;
             }}
             QPushButton {{
-                font-size: 15px;
-                min-height: 38px;
-                padding: 6px 18px;
-                min-width: 86px;
+                font-size: 14px;
+                min-height: 28px;
+                padding: 3px 10px;
+                min-width: 60px;
             }}
         """)
 
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(24, 24, 24, 24)
-        layout.setSpacing(18)
+        layout.setContentsMargins(24, 20, 24, 20)
+        layout.setSpacing(14)
+
+        # 简介
+        header_box = QVBoxLayout()
+        header_box.setSpacing(2)
+        app_title = QLabel(APP_NAME)
+        app_title.setStyleSheet(
+            f"font-size: 18px; font-weight: bold; color: {t['text_strong']}; border: none;"
+        )
+        app_ver = QLabel(f"版本 {APP_VERSION} · 工作/学习记录与进程监控")
+        app_ver.setStyleSheet(
+            f"font-size: 12px; color: {t['text_muted']}; border: none;"
+        )
+        header_box.addWidget(app_title)
+        header_box.addWidget(app_ver)
+        layout.addLayout(header_box)
 
         form = QFormLayout()
-        form.setHorizontalSpacing(18)
-        form.setVerticalSpacing(16)
+        form.setHorizontalSpacing(16)
+        form.setVerticalSpacing(12)
         form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
         self.idle_spin = QSpinBox()
         self.idle_spin.setRange(1, 120)
         self.idle_spin.setSuffix(" 分钟")
         self.idle_spin.setValue(int(self.db.get_setting("idle_threshold_min", "5")))
-        self.idle_spin.setMinimumHeight(40)
-        self.idle_spin.setStyleSheet("QSpinBox{font-size:15px;}")
         form.addRow("闲置判定阈值：", self.idle_spin)
 
         self.close_combo = QComboBox()
@@ -1635,7 +1663,6 @@ class SettingsDialog(QDialog):
         idx = self.close_combo.findData(val)
         if idx >= 0:
             self.close_combo.setCurrentIndex(idx)
-        self.close_combo.setMinimumHeight(40)
         form.addRow("关闭主窗口时：", self.close_combo)
 
         self.week_combo = QComboBox()
@@ -1644,7 +1671,6 @@ class SettingsDialog(QDialog):
         idx = self.week_combo.findData(self.db.get_setting("week_start", "mon"))
         if idx >= 0:
             self.week_combo.setCurrentIndex(idx)
-        self.week_combo.setMinimumHeight(40)
         form.addRow("每周开始日：", self.week_combo)
 
         self.scroll_spin = QSpinBox()
@@ -1653,35 +1679,42 @@ class SettingsDialog(QDialog):
         self.scroll_spin.setValue(
             max(1, min(60, int(self.db.get_setting("card_scroll_interval", "3") or 3)))
         )
-        self.scroll_spin.setMinimumHeight(40)
-        self.scroll_spin.setStyleSheet("QSpinBox{font-size:15px;}")
         form.addRow("卡片自动滚动间隔：", self.scroll_spin)
+
+        self.log_days_spin = QSpinBox()
+        self.log_days_spin.setRange(1, 365)
+        self.log_days_spin.setSuffix(" 天")
+        self.log_days_spin.setValue(
+            max(1, min(365, int(self.db.get_setting("log_retention_days", "7") or 7)))
+        )
+        form.addRow("系统日志存放期限：", self.log_days_spin)
 
         current_db_dir = os.path.dirname(os.path.abspath(self.db.path))
         self.db_dir_edit = QLineEdit(current_db_dir)
-        self.db_dir_edit.setMinimumHeight(40)
 
-        browse_btn = QPushButton("浏览...")
-        browse_btn.setMinimumHeight(40)
+        browse_btn = QPushButton(ic("mdi.folder-open", t["text"]), "浏览...")
         browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         browse_btn.clicked.connect(self.browse_db_dir)
+
+        open_dir_btn = QPushButton(ic("mdi.folder-open", t["text"]), "打开目录")
+        open_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_dir_btn.clicked.connect(self.open_db_dir)
 
         db_dir_widget = QWidget()
         db_dir_layout = QHBoxLayout(db_dir_widget)
         db_dir_layout.setContentsMargins(0, 0, 0, 0)
-        db_dir_layout.setSpacing(8)
+        db_dir_layout.setSpacing(6)
         db_dir_layout.addWidget(self.db_dir_edit, 1)
         db_dir_layout.addWidget(browse_btn)
-        form.addRow("数据库存放位置：", db_dir_widget)
+        db_dir_layout.addWidget(open_dir_btn)
+        form.addRow("数据存放路径：", db_dir_widget)
 
         self.prorate_cb = QCheckBox("平均时长按任务实际存在时段折算")
         self.prorate_cb.setChecked(self.db.get_setting("avg_prorate", "1") == "1")
-        self.prorate_cb.setMinimumHeight(32)
         form.addRow("", self.prorate_cb)
 
         self.autostart_cb = QCheckBox("开机自启动")
         self.autostart_cb.setChecked(self.db.get_setting("autostart", "0") == "1")
-        self.autostart_cb.setMinimumHeight(32)
         form.addRow("", self.autostart_cb)
 
         layout.addLayout(form)
@@ -1691,18 +1724,25 @@ class SettingsDialog(QDialog):
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         localize_dialog_buttons(btns)
-        for b in btns.buttons():
-            b.setMinimumHeight(40)
-            b.setMinimumWidth(92)
         btns.accepted.connect(self.accept)
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
     def browse_db_dir(self):
         start = self.db_dir_edit.text().strip() or os.path.dirname(os.path.abspath(self.db.path))
-        d = QFileDialog.getExistingDirectory(self, "选择数据库存放目录", start)
+        d = QFileDialog.getExistingDirectory(self, "选择数据存放路径", start)
         if d:
             self.db_dir_edit.setText(d)
+
+    def open_db_dir(self):
+        p = self.db_dir_edit.text().strip() or os.path.dirname(os.path.abspath(self.db.path))
+        if not os.path.isdir(p):
+            show_message(self, "提示", "该目录不存在。", QMessageBox.Icon.Warning)
+            return
+        try:
+            os.startfile(p)
+        except Exception:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(p))
 
     def accept(self):
         self.selected_db_dir = (
@@ -1717,7 +1757,9 @@ class SettingsDialog(QDialog):
 
         self.db.set_setting("week_start", self.week_combo.currentData())
         self.db.set_setting("card_scroll_interval", str(self.scroll_spin.value()))
+        self.db.set_setting("log_retention_days", str(self.log_days_spin.value()))
         self.db.set_setting("avg_prorate", "1" if self.prorate_cb.isChecked() else "0")
+        cleanup_old_logs(self.db)
         super().accept()
 
 
@@ -1788,7 +1830,7 @@ class LogWidget(QFrame):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        self.title_lbl = QLabel("系统日志")
+        self.title_lbl = QLabel("监控日志")
         self.title_lbl.setStyleSheet(
             f"font-weight:bold; font-size:15px; border:none; color:{t['text_strong']};"
         )
@@ -5360,6 +5402,7 @@ def main_gui():
     db = DB(db_path())
     set_theme_name(db.get_setting("theme", "light"))
     apply_app_style(app)
+    cleanup_old_logs(db)
 
     hover_filter = HoverCursorFilter(app)
     app.installEventFilter(hover_filter)

@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.2.2"
+APP_VERSION = "1.3.0"
 
 CURRENT_SCHEMA_VERSION = 3
 
@@ -152,9 +152,14 @@ def db_path() -> str:
 _main_log_lock = threading.Lock()
 
 
-def main_log_path() -> str:
+def logs_dir() -> str:
     dbp = os.path.abspath(db_path())
-    return os.path.join(os.path.dirname(dbp), "main_process.log")
+    return os.path.join(os.path.dirname(dbp), "logs")
+
+
+def main_log_path(d: Optional[date] = None) -> str:
+    d = d or date.today()
+    return os.path.join(logs_dir(), d.strftime("%Y-%m-%d.log"))
 
 
 def log_main_event(category: str, message: str):
@@ -163,7 +168,7 @@ def log_main_event(category: str, message: str):
         ts = now.strftime("%Y-%m-%d %H:%M:%S.") + f"{now.microsecond // 1000:03d}"
         line = f"[{ts}] [{category}] {message}\n"
 
-        path = main_log_path()
+        path = main_log_path(now.date())
         folder = os.path.dirname(path)
         if folder:
             os.makedirs(folder, exist_ok=True)
@@ -172,6 +177,46 @@ def log_main_event(category: str, message: str):
             with open(path, "a", encoding="utf-8") as f:
                 f.write(line)
                 f.flush()
+    except Exception:
+        pass
+
+
+def cleanup_old_logs(db: Optional["DB"] = None):
+    """清理超过保留期限的日志文件与数据库 system_logs 记录。"""
+    try:
+        own_db = False
+        if db is None:
+            db = DB(db_path(), init_schema=False)
+            own_db = True
+
+        try:
+            days = int(db.get_setting("log_retention_days", "7") or 7)
+        except Exception:
+            days = 7
+        days = max(1, days)
+
+        cutoff_date = date.today() - timedelta(days=days)
+        cutoff_ts = day_start_ts(cutoff_date)
+
+        ldir = logs_dir()
+        if os.path.isdir(ldir):
+            for fn in os.listdir(ldir):
+                if not fn.lower().endswith(".log"):
+                    continue
+                try:
+                    file_date = datetime.strptime(fn[:10], "%Y-%m-%d").date()
+                    if file_date < cutoff_date:
+                        os.remove(os.path.join(ldir, fn))
+                except Exception:
+                    pass
+
+        try:
+            db.cleanup_system_logs(cutoff_ts)
+        except Exception:
+            pass
+
+        if own_db:
+            db.close()
     except Exception:
         pass
 
@@ -590,6 +635,7 @@ class DB:
             "week_start": "mon",
             "card_scroll_interval": "3",
             "avg_prorate": "1",
+            "log_retention_days": "7",
         }
         for k, v in defaults.items():
             self.conn.execute(
@@ -881,6 +927,10 @@ class DB:
             ORDER BY ts DESC, id DESC
             LIMIT ?
         """, (task_id, limit)).fetchall()
+
+    def cleanup_system_logs(self, cutoff_ts: float):
+        self.conn.execute("DELETE FROM system_logs WHERE ts < ?", (cutoff_ts,))
+        self.conn.commit()
 
     def fetch_stats_rows(self, task_id: int, start_ts: float, end_ts: float):
         sessions = self.conn.execute("""
