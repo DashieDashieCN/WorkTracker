@@ -207,12 +207,37 @@ def chart_total_color():
 _spin_icon_paths: Optional[Tuple[str, str, str, str]] = None
 
 
+def ui_cache_dir() -> str:
+    d = os.path.join(app_data_dir(), "ui_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cleanup_legacy_ui_cache_files():
+    base = app_data_dir()
+    legacy = [
+        "spin_up_light.png", "spin_down_light.png",
+        "spin_up_dark.png", "spin_down_dark.png",
+        "combo_arrow_light.png", "combo_arrow_dark.png",
+        "checkbox_check_white.png",
+        "checkbox_check_hover_dark.png", "checkbox_check_hover_light.png",
+        "checkbox_check_hover_dark_v2.png", "checkbox_check_hover_light_v2.png",
+    ]
+    for fn in legacy:
+        p = os.path.join(base, fn)
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
+
 def ensure_spin_icons():
     global _spin_icon_paths
     if _spin_icon_paths is not None:
         return _spin_icon_paths
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     paths = []
     specs = [
         ("spin_up_light.png", "#1f2937", True),
@@ -257,7 +282,7 @@ def ensure_combo_arrows():
     if _combo_arrow_paths is not None:
         return _combo_arrow_paths
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     paths = []
     specs = [
         ("combo_arrow_light.png", "#1f2937"),
@@ -315,7 +340,7 @@ def ensure_check_icon() -> str:
     if _check_icon_path is not None:
         return _check_icon_path
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     p = os.path.join(folder, "checkbox_check_white.png")
     if not os.path.exists(p):
         _make_check_pix(QColor("#ffffff"), 8.0).save(p, "PNG")
@@ -329,7 +354,7 @@ def ensure_check_hover_icon() -> str:
     if mode in _check_hover_icon_paths:
         return _check_hover_icon_paths[mode]
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     name = f"checkbox_check_hover_{mode}_v2.png"
     p = os.path.join(folder, name)
     if not os.path.exists(p):
@@ -5982,6 +6007,7 @@ def main_gui():
     db = DB(db_path())
     set_theme_name(db.get_setting("theme", "light"))
     apply_app_style(app)
+    cleanup_legacy_ui_cache_files()
     cleanup_old_logs(db)
 
     hover_filter = HoverCursorFilter(app)
