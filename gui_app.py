@@ -1,4 +1,5 @@
 import shutil
+import json
 import re
 import os
 import sys
@@ -29,7 +30,7 @@ from PySide6.QtWidgets import (
     QProgressBar, QSplitter, QFileIconProvider, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QRadioButton,
     QButtonGroup, QStyledItemDelegate, QStyleOptionViewItem, QStyle,
-    QSizePolicy, QFileDialog
+    QSizePolicy, QFileDialog, QGridLayout, QBoxLayout, QSpacerItem,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -286,6 +287,64 @@ def ensure_combo_arrows():
     return _combo_arrow_paths
 
 
+_check_icon_path: Optional[str] = None
+_check_hover_icon_paths: Dict[str, str] = {}
+
+
+def _make_check_pix(color: QColor, width: float = 8.0) -> QPixmap:
+    pix = QPixmap(64, 64)
+    pix.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(pix)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+    pen = QPen(color)
+    pen.setWidthF(width)
+    pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+    pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    path = QPainterPath()
+    path.moveTo(14, 34)
+    path.lineTo(27, 47)
+    path.lineTo(50, 20)
+    painter.drawPath(path)
+    painter.end()
+    return pix
+
+
+def ensure_check_icon() -> str:
+    global _check_icon_path
+    if _check_icon_path is not None:
+        return _check_icon_path
+
+    folder = app_data_dir()
+    p = os.path.join(folder, "checkbox_check_white.png")
+    if not os.path.exists(p):
+        _make_check_pix(QColor("#ffffff"), 8.0).save(p, "PNG")
+
+    _check_icon_path = p.replace("\\", "/")
+    return _check_icon_path
+
+
+def ensure_check_hover_icon() -> str:
+    mode = "dark" if _current_theme == "dark" else "light"
+    if mode in _check_hover_icon_paths:
+        return _check_hover_icon_paths[mode]
+
+    folder = app_data_dir()
+    name = f"checkbox_check_hover_{mode}_v2.png"
+    p = os.path.join(folder, name)
+    if not os.path.exists(p):
+        t = theme()
+        if mode == "dark":
+            col = QColor("#93c5fd")
+            col.setAlpha(135)
+        else:
+            col = QColor(t["accent"])
+            col.setAlpha(90)
+        _make_check_pix(col, 8.0).save(p, "PNG")
+
+    _check_hover_icon_paths[mode] = p.replace("\\", "/")
+    return _check_hover_icon_paths[mode]
+
 def apply_app_style(app):
     spin_up_light, spin_down_light, spin_up_dark, spin_down_dark = ensure_spin_icons()
     spin_up_icon = spin_up_dark if _current_theme == "dark" else spin_up_light
@@ -293,6 +352,8 @@ def apply_app_style(app):
 
     combo_arrow_light, combo_arrow_dark = ensure_combo_arrows()
     combo_arrow_icon = combo_arrow_dark if _current_theme == "dark" else combo_arrow_light
+    check_icon = ensure_check_icon()
+    check_hover_icon = ensure_check_hover_icon()
     t = theme()
     pal = app.palette()
     pal.setColor(QPalette.ColorRole.Window, QColor(t["bg"]))
@@ -576,10 +637,25 @@ def apply_app_style(app):
             background: {t['input_bg']};
             border-radius: 3px;
         }}
+        QCheckBox::indicator:unchecked:hover {{
+            border-color: {t['accent']};
+            background: {t['input_bg']};
+            image: url("{check_hover_icon}");
+        }}
         QCheckBox::indicator:checked {{
             border: 1px solid {t['accent']};
             background: {t['accent']};
             border-radius: 3px;
+            image: url("{check_icon}");
+        }}
+        QCheckBox::indicator:checked:hover {{
+            background: {t['accent_hover']};
+            border-color: {t['accent_hover']};
+        }}
+        QCheckBox::indicator:checked:disabled {{
+            background: {t['panel_border']};
+            border-color: {t['panel_border']};
+            image: url("{check_icon}");
         }}
         QRadioButton::indicator:unchecked {{
             border: 1px solid {t['input_border']};
@@ -636,6 +712,14 @@ ICON_ALIASES = {
     "mdi.lock": ["mdi.lock"],
     "mdi.lock-open": ["mdi.lock-open"],
     "mdi.folder-open": ["mdi.folder-open", "mdi.folder"],
+    "mdi.chevron-down": ["mdi.chevron-down", "mdi.menu-down"],
+    "mdi.chevron-right": ["mdi.chevron-right", "mdi.menu-right"],
+    "mdi.play": ["mdi.play"],
+    "mdi.stop": ["mdi.stop"],
+    "mdi.pause": ["mdi.pause"],
+    "mdi.arrow-up": ["mdi.arrow-up", "mdi.arrow-up-bold"],
+    "mdi.arrow-down": ["mdi.arrow-down", "mdi.arrow-down-bold"],
+    "mdi.power": ["mdi.power", "mdi.power-cycle"],
 }
 
 
@@ -864,6 +948,56 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         path.closeSubpath()
         p.drawPath(path)
 
+    elif key in ("chevron-down", "menu-down"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(16, 24, 32, 40)
+        p.drawLine(32, 40, 48, 24)
+
+    elif key in ("chevron-right", "menu-right"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(24, 16, 40, 32)
+        p.drawLine(40, 32, 24, 48)
+
+    elif key == "play":
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawPolygon(QPolygonF([
+            QPointF(20, 14), QPointF(48, 32), QPointF(20, 50)
+        ]))
+
+    elif key == "stop":
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(16, 16, 32, 32), 4, 4)
+
+    elif key == "pause":
+        p.setBrush(c)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.drawRoundedRect(QRectF(18, 14, 10, 36), 3, 3)
+        p.drawRoundedRect(QRectF(36, 14, 10, 36), 3, 3)
+
+    elif key == "arrow-up":
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(32, 48, 32, 16)
+        p.drawLine(32, 16, 18, 30)
+        p.drawLine(32, 16, 46, 30)
+
+    elif key == "arrow-down":
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(32, 16, 32, 48)
+        p.drawLine(32, 48, 18, 34)
+        p.drawLine(32, 48, 46, 34)
+
+    elif key == "power":
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(4.5))
+        p.drawArc(QRectF(12, 16, 40, 40), 90 * 16, 270 * 16)
+        p.drawLine(32, 10, 32, 30)
+
     elif key == "file":
         p.setBrush(Qt.BrushStyle.NoBrush)
         p.setPen(stroke_pen(4.5))
@@ -977,6 +1111,51 @@ def localize_dialog_buttons(btns: QDialogButtonBox):
         b = btns.button(std)
         if b:
             b.setText(text)
+            b.ensurePolished()
+            fm = b.fontMetrics()
+            b.setMinimumWidth(max(72, fm.horizontalAdvance(text) + 36))
+            b.setMinimumHeight(max(30, fm.height() + 10))
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
+def align_message_box_checkbox_right(msg: QMessageBox, right_padding: int = 18):
+    cb = msg.checkBox()
+    if cb is None:
+        return
+
+    lay = msg.layout()
+    if lay is None:
+        return
+
+    if isinstance(lay, QGridLayout):
+        idx = lay.indexOf(cb)
+        if idx >= 0:
+            row, col, rs, cs = lay.getItemPosition(idx)
+            lay.takeAt(idx)
+            lay.addWidget(
+                cb, row, col, rs, cs,
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            lay.setColumnStretch(col, 1)
+
+            spacer_col = col + cs
+            if lay.itemAtPosition(row, spacer_col) is None:
+                spacer = QSpacerItem(
+                    right_padding, 0,
+                    QSizePolicy.Policy.Fixed,
+                    QSizePolicy.Policy.Minimum
+                )
+                lay.addItem(spacer, row, spacer_col, 1, 1)
+    elif isinstance(lay, QBoxLayout):
+        idx = lay.indexOf(cb)
+        if idx >= 0:
+            wrapper = QWidget(msg)
+            wrapper.setStyleSheet("background: transparent;")
+            h = QHBoxLayout(wrapper)
+            h.setContentsMargins(0, 0, right_padding, 0)
+            h.setSpacing(0)
+            h.addStretch(1)
+            h.addWidget(cb)
+            lay.insertWidget(idx, wrapper, 1, Qt.AlignmentFlag.AlignRight)
 
 def apply_theme_to_message_box(msg: QMessageBox):
     t = theme()
@@ -987,6 +1166,10 @@ def apply_theme_to_message_box(msg: QMessageBox):
     pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
     pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
     msg.setPalette(pal)
+
+    check_icon = ensure_check_icon()
+    check_hover_icon = ensure_check_hover_icon()
+
     msg.setStyleSheet(f"""
         QMessageBox {{
             background: {t['bg']};
@@ -1001,13 +1184,86 @@ def apply_theme_to_message_box(msg: QMessageBox):
             color: {t['text']};
             border: 1px solid {t['border']};
             border-radius: 5px;
-            padding: 5px 14px;
-            min-width: 64px;
+            padding: 5px 12px;
+            min-width: 0px;
+            min-height: 0px;
         }}
         QMessageBox QPushButton:hover {{
             background: {t['tab_hover']};
         }}
+        QMessageBox QCheckBox {{
+            color: {t['text']};
+            spacing: 8px;
+        }}
+        QMessageBox QCheckBox::indicator {{
+            width: 18px;
+            height: 18px;
+        }}
+        QMessageBox QCheckBox::indicator:unchecked {{
+            border: 1px solid {t['input_border']};
+            background: {t['input_bg']};
+            border-radius: 3px;
+        }}
+        QMessageBox QCheckBox::indicator:unchecked:hover {{
+            border-color: {t['accent']};
+            background: {t['input_bg']};
+            image: url("{check_hover_icon}");
+        }}
+        QMessageBox QCheckBox::indicator:checked {{
+            border: 1px solid {t['accent']};
+            background: {t['accent']};
+            border-radius: 3px;
+            image: url("{check_icon}");
+        }}
     """)
+
+    msg.ensurePolished()
+
+    buttons = msg.buttons()
+    total_w = 0
+    for b in buttons:
+        b.ensurePolished()
+        fm = b.fontMetrics()
+        text_w = fm.horizontalAdvance(b.text())
+        icon_w = 0
+        if not b.icon().isNull():
+            icon_w = b.iconSize().width() + 6
+        min_w = max(72, text_w + icon_w + 30)
+        min_h = max(32, fm.height() + 12)
+        b.setMinimumWidth(min_w)
+        b.setMinimumHeight(min_h)
+        b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        total_w += min_w
+
+    if len(buttons) > 1:
+        total_w += 12 * (len(buttons) - 1)
+
+    min_dialog_w = max(340, total_w + 72)
+
+    for lbl in msg.findChildren(QLabel):
+        try:
+            lbl.ensurePolished()
+            w = lbl.sizeHint().width() + 72
+            if w > min_dialog_w:
+                min_dialog_w = w
+        except Exception:
+            pass
+
+    cb = msg.checkBox()
+    if cb is not None:
+        try:
+            cb.ensurePolished()
+            align_message_box_checkbox_right(msg)
+            QTimer.singleShot(0, lambda m=msg: align_message_box_checkbox_right(m))
+            w = cb.sizeHint().width() + 96
+            if w > min_dialog_w:
+                min_dialog_w = w
+        except Exception:
+            pass
+
+    msg.setMinimumWidth(min_dialog_w)
+    msg.adjustSize()
+    align_message_box_checkbox_right(msg)
 
 
 def show_message(parent, title: str, text: str, icon=QMessageBox.Icon.Information):
@@ -1199,6 +1455,12 @@ class ProcessSelectDialog(QDialog):
         top.addWidget(self.search, 1)
 
         th = theme()
+        self.file_btn.ensurePolished()
+        fm = self.file_btn.fontMetrics()
+        self.file_btn.setMinimumWidth(
+            max(96, fm.horizontalAdvance(self.file_btn.text()) + 16 + 6 + 28)
+        )
+        self.file_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.file_btn = QPushButton(ic("mdi.file", "#ffffff"), "从文件选择...")
         self.file_btn.setIconSize(QSize(16, 16))
         self.file_btn.setStyleSheet(f"""
@@ -1427,16 +1689,43 @@ class TaskDialog(QDialog):
         th = theme()
         self.add_btn = QPushButton(ic("mdi.plus", "#ffffff"), "添加进程")
         self.del_btn = QPushButton(ic("mdi.delete", "#ffffff"), "删除选中进程")
+        self.add_btn.setIconSize(QSize(16, 16))
+        self.del_btn.setIconSize(QSize(16, 16))
         self.add_btn.setStyleSheet(f"""
-            QPushButton{{background:{th['accent']};color:white;border:none;border-radius:6px;padding:5px 10px;outline:none;}}
+            QPushButton{{
+                background:{th['accent']};
+                color:white;
+                border:none;
+                border-radius:6px;
+                padding:5px 12px;
+                outline:none;
+            }}
             QPushButton:hover{{background:{th['accent_hover']};}}
             QPushButton:pressed{{background:{th['accent_hover']};}}
+            QPushButton:focus{{outline:none;}}
         """)
         self.del_btn.setStyleSheet(f"""
-            QPushButton{{background:{th['danger_btn']};color:white;border:none;border-radius:6px;padding:5px 10px;outline:none;}}
+            QPushButton{{
+                background:{th['danger_btn']};
+                color:white;
+                border:none;
+                border-radius:6px;
+                padding:5px 12px;
+                outline:none;
+            }}
             QPushButton:hover{{background:{th['danger_btn_hover']};}}
             QPushButton:pressed{{background:{th['danger_btn_hover']};}}
+            QPushButton:focus{{outline:none;}}
         """)
+
+        for b in (self.add_btn, self.del_btn):
+            b.ensurePolished()
+            fm = b.fontMetrics()
+            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            b.setMinimumWidth(max(86, fm.horizontalAdvance(b.text()) + icon_w + 32))
+            b.setMinimumHeight(max(30, fm.height() + 12))
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
         row.addWidget(self.add_btn)
         row.addWidget(self.del_btn)
         row.addStretch()
@@ -1700,6 +1989,13 @@ class SettingsDialog(QDialog):
         open_dir_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_dir_btn.clicked.connect(self.open_db_dir)
 
+        for b in (browse_btn, open_dir_btn):
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+            b.ensurePolished()
+            fm = b.fontMetrics()
+            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            b.setMinimumWidth(max(76, fm.horizontalAdvance(b.text()) + icon_w + 28))
+
         db_dir_widget = QWidget()
         db_dir_layout = QHBoxLayout(db_dir_widget)
         db_dir_layout.setContentsMargins(0, 0, 0, 0)
@@ -1815,6 +2111,95 @@ class TodoRowWidget(QWidget):
             for wgt in self._text_widgets:
                 wgt.setContentsMargins(0, 0, 0, 0)
 
+
+class TodoCheckButton(QPushButton):
+    def __init__(self, checked: bool = False, parent=None):
+        super().__init__(parent)
+        self.setCheckable(True)
+        self.setChecked(checked)
+        self.setFixedSize(TodoRowWidget.CONTROL_SIZE, TodoRowWidget.CONTROL_SIZE)
+        self.setIconSize(QSize(24, 24))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._hovered = False
+        self.apply_style()
+        self.toggled.connect(self._on_toggled)
+
+    def apply_style(self):
+        t = theme()
+        self.setStyleSheet(f"""
+            QPushButton {{
+                border: 3px solid {t['accent']};
+                border-radius: 8px;
+                background: {t['input_bg']};
+                padding: 0;
+                outline: none;
+            }}
+            QPushButton:hover {{
+                border-color: {t['accent_hover']};
+            }}
+            QPushButton:checked {{
+                background: {t['accent']};
+                border-color: {t['accent']};
+            }}
+            QPushButton:checked:hover {{
+                background: {t['accent_hover']};
+                border-color: {t['accent_hover']};
+            }}
+        """)
+        self._update_icon()
+
+    def _update_icon(self):
+        if self.isChecked():
+            self.setIcon(ic("mdi.check-bold", "#ffffff"))
+        elif self._hovered:
+            self.setIcon(QIcon(ensure_check_hover_icon()))
+        else:
+            self.setIcon(QIcon())
+
+    def _on_toggled(self, checked: bool):
+        self._update_icon()
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self._update_icon()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self._update_icon()
+        super().leaveEvent(event)
+
+
+class LogRowWidget(QWidget):
+    def __init__(self, proc_icon: QIcon, ev_icon: QIcon, text: str, color: QColor, parent=None):
+        super().__init__(parent)
+        self.setStyleSheet("background: transparent;")
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(4, 3, 4, 3)
+        lay.setSpacing(5)
+
+        proc_lbl = QLabel()
+        proc_lbl.setFixedSize(18, 18)
+        proc_lbl.setPixmap(proc_icon.pixmap(18, 18))
+        proc_lbl.setStyleSheet("border: none; background: transparent;")
+        lay.addWidget(proc_lbl)
+
+        ev_lbl = QLabel()
+        ev_lbl.setFixedSize(16, 16)
+        ev_lbl.setPixmap(ev_icon.pixmap(16, 16))
+        ev_lbl.setStyleSheet("border: none; background: transparent;")
+        lay.addWidget(ev_lbl)
+
+        text_lbl = QLabel(text)
+        text_lbl.setStyleSheet(
+            f"border: none; background: transparent; "
+            f"color: {color.name()}; font-size: 13px;"
+        )
+        lay.addWidget(text_lbl, 1)
+
+
 class LogWidget(QFrame):
     def __init__(self, db: DB, task_id: int, parent=None):
         super().__init__(parent)
@@ -1853,23 +2238,22 @@ class LogWidget(QFrame):
         root.addWidget(self.proc_scroll)
 
         self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.setStyleSheet(f"""
-            QListWidget {{
-                background: transparent;
-                border: none;
-                color: {t['text']};
-            }}
-            QListWidget::item {{
-                padding: 3px 0;
-            }}
-            QListWidget::item:hover {{
-                background: {t['tab_hover']};
-            }}
-            QListWidget::item:selected {{
-                background: {t['accent']};
-                color: #ffffff;
-            }}
-        """)
+                    QListWidget {{
+                        background: transparent;
+                        border: none;
+                        color: {t['text']};
+                        outline: none;
+                    }}
+                    QListWidget::item {{
+                        padding: 0;
+                    }}
+                    QListWidget::item:hover {{
+                        background: {t['tab_hover']};
+                    }}
+                """)
         self.list.setWordWrap(True)
         self.list.setIconSize(QSize(18, 18))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -1951,49 +2335,39 @@ class LogWidget(QFrame):
         t = theme()
         self.list.clear()
 
+        event_icon_map = {
+            "process_start": ("mdi.play", "success"),
+            "process_end": ("mdi.stop", "danger"),
+            "fg_start": ("mdi.arrow-up", "success"),
+            "fg_end": ("mdi.arrow-down", "danger"),
+            "idle_start": ("mdi.pause", "warning"),
+            "idle_end": ("mdi.play", "warning"),
+            "app_start": ("mdi.power", "success"),
+            "app_stop": ("mdi.power", "danger"),
+        }
+
         for r in rows:
             dt = datetime.fromtimestamp(r["ts"]).strftime("%m-%d %H:%M:%S")
             et = r["event_type"]
-            if et == "process_start":
-                icon_char = "▶"
-            elif et == "process_end":
-                icon_char = "■"
-            elif et == "fg_start":
-                icon_char = "↑"
-            elif et == "fg_end":
-                icon_char = "↓"
-            elif et == "idle_start":
-                icon_char = "⏸"
-            elif et == "idle_end":
-                icon_char = "▶"
-            elif et == "app_start":
-                icon_char = "⏻"
-            elif et == "app_stop":
-                icon_char = "⏻"
-            else:
-                icon_char = "•"
+            icon_name, color_key = event_icon_map.get(et, ("mdi.dots-horizontal", "text"))
 
-            text = f"[{dt}] {icon_char} {r['detail']}"
-            item = QListWidgetItem(text)
-            item.setToolTip(text)
+            fg = QColor(t[color_key])
+            ev_icon = ic(icon_name, t[color_key])
 
             pid = r["process_id"]
             p = procs.get(pid) if pid is not None else None
             if p is not None:
-                item.setIcon(process_icon(p["name"], p["path"]))
+                proc_icon = process_icon(p["name"], p["path"])
             else:
-                item.setIcon(ic("mdi.dots-horizontal", t["text_muted"]))
+                proc_icon = ic("mdi.dots-horizontal", t["text_muted"])
 
-            if et in ("process_start", "fg_start", "app_start"):
-                item.setForeground(QColor(t["success"]))
-            elif et in ("process_end", "fg_end", "app_stop"):
-                item.setForeground(QColor(t["danger"]))
-            elif et in ("idle_start", "idle_end"):
-                item.setForeground(QColor(t["warning"]))
-            else:
-                item.setForeground(QColor(t["text"]))
-
+            text = f"[{dt}] {r['detail']}"
+            item = QListWidgetItem()
+            item.setToolTip(text)
+            w = LogRowWidget(proc_icon, ev_icon, text, fg)
+            item.setSizeHint(w.sizeHint())
             self.list.addItem(item)
+            self.list.setItemWidget(item, w)
 
     def apply_theme(self):
         t = theme()
@@ -2009,16 +2383,13 @@ class LogWidget(QFrame):
                 background: transparent;
                 border: none;
                 color: {t['text']};
+                outline: none;
             }}
             QListWidget::item {{
-                padding: 3px 0;
+                padding: 0;
             }}
             QListWidget::item:hover {{
                 background: {t['tab_hover']};
-            }}
-            QListWidget::item:selected {{
-                background: {t['accent']};
-                color: #ffffff;
             }}
         """)
         self._last_proc_sig = None
@@ -2058,8 +2429,10 @@ class TodoWidget(QFrame):
         self.scroll_layout.addStretch()
 
         self.unfinished_toggle = QToolButton()
-        self.unfinished_toggle.setText("未完成待办  ▼")
-        self.unfinished_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.unfinished_toggle.setText("未完成待办")
+        self.unfinished_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.unfinished_toggle.setIcon(ic("mdi.chevron-down", t["text"]))
+        self.unfinished_toggle.setIconSize(QSize(16, 16))
         self.unfinished_toggle.setStyleSheet(
             f"QToolButton{{border:none;font-weight:bold;font-size:15px;color:{t['text']};}}"
         )
@@ -2074,8 +2447,10 @@ class TodoWidget(QFrame):
         self.scroll_layout.insertWidget(1, self.unfinished_container)
 
         self.completed_toggle = QToolButton()
-        self.completed_toggle.setText("已完成待办  ▶")
-        self.completed_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
+        self.completed_toggle.setText("已完成待办")
+        self.completed_toggle.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.completed_toggle.setIcon(ic("mdi.chevron-right", t["text"]))
+        self.completed_toggle.setIconSize(QSize(16, 16))
         self.completed_toggle.setStyleSheet(
             f"QToolButton{{border:none;font-weight:bold;font-size:15px;color:{t['text']};}}"
         )
@@ -2151,15 +2526,34 @@ class TodoWidget(QFrame):
         self.submit_btn.setEnabled(ok)
         self.submit_imp_btn.setEnabled(ok)
 
+    def update_toggle_icons(self):
+        t = theme()
+        self.unfinished_toggle.setIcon(
+            ic(
+                "mdi.chevron-down"
+                if not self.unfinished_container.isHidden()
+                else "mdi.chevron-right",
+                t["text"],
+            )
+        )
+        self.completed_toggle.setIcon(
+            ic(
+                "mdi.chevron-down"
+                if not self.completed_container.isHidden()
+                else "mdi.chevron-right",
+                t["text"],
+            )
+        )
+
     def toggle_unfinished(self):
-        vis = not self.unfinished_container.isVisible()
+        vis = self.unfinished_container.isHidden()
         self.unfinished_container.setVisible(vis)
-        self.unfinished_toggle.setText("未完成待办  " + ("▼" if vis else "▶"))
+        self.update_toggle_icons()
 
     def toggle_completed(self):
-        vis = not self.completed_container.isVisible()
+        vis = self.completed_container.isHidden()
         self.completed_container.setVisible(vis)
-        self.completed_toggle.setText("已完成待办  " + ("▼" if vis else "▶"))
+        self.update_toggle_icons()
 
     def clear_layout(self, layout):
         while layout.count():
@@ -2196,39 +2590,7 @@ class TodoWidget(QFrame):
         self.scroll_content.updateGeometry()
 
     def make_check_button(self, checked: bool) -> QPushButton:
-        t = theme()
-        cb = QPushButton()
-        cb.setCheckable(True)
-        cb.setChecked(checked)
-        cb.setFixedSize(TodoRowWidget.CONTROL_SIZE, TodoRowWidget.CONTROL_SIZE)
-        cb.setIconSize(QSize(24, 24))
-        cb.setCursor(Qt.CursorShape.PointingHandCursor)
-        cb.setStyleSheet(f"""
-            QPushButton {{
-                border: 3px solid {t['accent']};
-                border-radius: 8px;
-                background: {t['input_bg']};
-                padding: 0;
-            }}
-            QPushButton:hover {{ border-color: {t['accent_hover']}; }}
-            QPushButton:checked {{
-                background: {t['accent']};
-                border-color: {t['accent']};
-            }}
-            QPushButton:focus {{
-                outline: none;
-            }}
-        """)
-
-        def update_icon(state: bool):
-            if state:
-                cb.setIcon(ic("mdi.check-bold", "#ffffff"))
-            else:
-                cb.setIcon(QIcon())
-
-        update_icon(checked)
-        cb.toggled.connect(update_icon)
-        return cb
+        return TodoCheckButton(checked)
 
     def make_star_widget(self, important: bool, done: bool, todo_id: int):
         t = theme()
@@ -2412,7 +2774,25 @@ class TodoWidget(QFrame):
             }}
             QPushButton:focus {{ outline: none; }}
         """)
+        self.update_toggle_icons()
         self.refresh()
+
+    def get_ui_state(self) -> dict:
+        return {
+            "unfinished_visible": not self.unfinished_container.isHidden(),
+            "completed_visible": not self.completed_container.isHidden(),
+        }
+
+    def apply_ui_state(self, state: dict):
+        if not isinstance(state, dict):
+            return
+        u_vis = state.get("unfinished_visible", True)
+        c_vis = state.get("completed_visible", False)
+        if isinstance(u_vis, bool):
+            self.unfinished_container.setVisible(u_vis)
+        if isinstance(c_vis, bool):
+            self.completed_container.setVisible(c_vis)
+        self.update_toggle_icons()
 
 class DualProgressBar(QWidget):
     def __init__(self, total_sec: float, fg_sec: float, parent=None):
@@ -2495,6 +2875,14 @@ class LinkTextButton(QPushButton):
             self.setIcon(ic(self._icon_name, fg))
         else:
             self.setIcon(QIcon())
+
+        self.ensurePolished()
+        fm = self.fontMetrics()
+        text_w = fm.horizontalAdvance(self.text())
+        icon_w = (self.iconSize().width() + 4) if self._icon_name else 0
+        self.setMinimumWidth(text_w + icon_w + 16)
+        self.setMinimumHeight(max(24, fm.height() + 6))
+        self.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         self.setStyleSheet(f"""
             QPushButton {{
@@ -2996,6 +3384,7 @@ class TaskPage(QWidget):
 
         self.refresh_top(force=True)
         self.update_chart()
+        self.load_saved_state()
 
     def make_card(self, title: str):
         t = theme()
@@ -4214,6 +4603,94 @@ class TaskPage(QWidget):
         self.update_lock_btn()
         self.update_chart_mode_styles()
 
+    def save_ui_state(self):
+        state = {
+            "chart_mode": self.chart_mode,
+            "range_count": self.range_count,
+            "card_page_index": self._card_page_index,
+            "card_auto_scroll": self._card_auto_scroll,
+            "hidden_series": sorted(self._hidden_series),
+            "todo": self.todo.get_ui_state(),
+        }
+        try:
+            self.db.set_setting(
+                f"ui_state_task_{self.task_id}",
+                json.dumps(state, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+    def load_saved_state(self):
+        raw = self.db.get_setting(f"ui_state_task_{self.task_id}", "")
+        if not raw:
+            return
+        try:
+            state = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(state, dict):
+            return
+
+        mode = state.get("chart_mode")
+        if mode in ("day", "week", "month"):
+            self.chart_mode = mode
+            self.range_combo.blockSignals(True)
+            self.range_combo.clear()
+            if mode == "day":
+                self.range_combo.addItems(["7天", "15天", "30天", "60天", "120天"])
+                default_range = 30
+            elif mode == "week":
+                self.range_combo.addItems(["5周", "10周", "15周", "20周"])
+                default_range = 10
+            else:
+                self.range_combo.addItems(["6个月", "12个月", "24个月"])
+                default_range = 6
+
+            try:
+                rc = int(state.get("range_count", default_range))
+            except Exception:
+                rc = default_range
+            if rc <= 0:
+                rc = default_range
+            self.range_count = rc
+            if mode == "day":
+                self.range_combo.setCurrentText(f"{rc}天")
+            elif mode == "week":
+                self.range_combo.setCurrentText(f"{rc}周")
+            else:
+                self.range_combo.setCurrentText(f"{rc}个月")
+            self.range_combo.blockSignals(False)
+            if mode in self.chart_mode_btns:
+                self.chart_mode_btns[mode].setChecked(True)
+
+        idx = state.get("card_page_index")
+        if isinstance(idx, int) and 0 <= idx <= 3:
+            self._card_page_index = idx
+
+        auto_scroll = state.get("card_auto_scroll")
+        if isinstance(auto_scroll, bool):
+            self._card_auto_scroll = auto_scroll
+            if self._card_auto_scroll:
+                self._card_timer.start()
+            else:
+                self._card_timer.stop()
+
+        hidden = state.get("hidden_series")
+        if isinstance(hidden, list):
+            self._hidden_series = {str(x) for x in hidden}
+
+        todo_state = state.get("todo")
+        if isinstance(todo_state, dict):
+            self.todo.apply_ui_state(todo_state)
+
+        self.update_chart_mode_styles()
+        self.update_dot_styles()
+        self.update_lock_btn()
+        self.refresh_top(force=True)
+        self.update_chart()
+        self.update_legend_styles()
+        self.draw_chart()
+
 class TitleBarButton(QPushButton):
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -4898,6 +5375,7 @@ class MainWindow(QMainWindow):
         self.tab_widget.setDocumentMode(True)
         self.stack.addWidget(self.tab_widget)
         self.tab_widget.currentChanged.connect(self.on_tab_changed)
+        self.load_window_state()
 
         t = theme()
         self.tray = QSystemTrayIcon(app_icon(), self)
@@ -5112,6 +5590,10 @@ class MainWindow(QMainWindow):
             self.tab_menu_buttons[task["id"]] = btn
         if select_id and select_id in self.pages:
             self.tab_widget.setCurrentWidget(self.pages[select_id])
+        else:
+            last_id = self.get_last_task_id()
+            if last_id and last_id in self.pages:
+                self.tab_widget.setCurrentWidget(self.pages[last_id])
         self.update_tab_button_colors()
         self.refresh_current()
         self.worker_manager.sync(tasks)
@@ -5180,6 +5662,90 @@ class MainWindow(QMainWindow):
             if new_dir and os.path.abspath(new_dir) != os.path.abspath(current_dir):
                 self.handle_db_location_change(new_dir)
 
+    def get_last_task_id(self):
+        raw = self.db.get_setting("ui_state_global", "")
+        if not raw:
+            return None
+        try:
+            state = json.loads(raw)
+            tid = state.get("last_task_id")
+            return tid if isinstance(tid, int) else None
+        except Exception:
+            return None
+
+    def load_window_state(self):
+        raw = self.db.get_setting("ui_state_global", "")
+        if not raw:
+            return
+        try:
+            state = json.loads(raw)
+        except Exception:
+            return
+        if not isinstance(state, dict):
+            return
+
+        w = int(state.get("w", 0) or 0)
+        h = int(state.get("h", 0) or 0)
+        x = int(state.get("x", 0) or 0)
+        y = int(state.get("y", 0) or 0)
+
+        if w >= 400 and h >= 300:
+            target = QRect(x, y, w, h)
+            screens = QApplication.screens()
+            if screens:
+                on_screen = False
+                for sc in screens:
+                    if sc.availableGeometry().intersects(target):
+                        on_screen = True
+                        break
+                if not on_screen:
+                    avail = screens[0].availableGeometry()
+                    target = QRect(
+                        avail.center().x() - w // 2,
+                        avail.center().y() - h // 2,
+                        w,
+                        h,
+                    )
+            self._normal_geometry = target
+            self.setGeometry(target)
+
+        if state.get("maximized"):
+            screen = self.screen() or QApplication.primaryScreen()
+            if screen:
+                if not self._normal_geometry.isValid():
+                    self._normal_geometry = self.geometry()
+                self._is_custom_maximized = True
+                self.setGeometry(screen.availableGeometry())
+                self.update_max_button()
+
+    def save_all_ui_state(self):
+        try:
+            geo = self._normal_geometry if self._normal_geometry.isValid() else self.geometry()
+            maximized = bool(self._is_custom_maximized or self.isMaximized())
+            cur = self.tab_widget.currentWidget()
+            cur_task_id = cur.task_id if isinstance(cur, TaskPage) else None
+
+            global_state = {
+                "x": geo.x(),
+                "y": geo.y(),
+                "w": geo.width(),
+                "h": geo.height(),
+                "maximized": maximized,
+                "last_task_id": cur_task_id,
+            }
+            self.db.set_setting(
+                "ui_state_global",
+                json.dumps(global_state, ensure_ascii=False),
+            )
+        except Exception:
+            pass
+
+        for page in self.pages.values():
+            try:
+                page.save_ui_state()
+            except Exception:
+                pass
+
     def handle_db_location_change(self, new_dir: str):
         new_dir = (new_dir or "").strip()
         if not new_dir:
@@ -5242,6 +5808,7 @@ class MainWindow(QMainWindow):
         )
 
         try:
+            self.save_all_ui_state()
             self.worker_manager.stop_all()
         except Exception:
             pass
@@ -5281,6 +5848,7 @@ class MainWindow(QMainWindow):
 
     def restart_application(self):
         log_main_event("APP_RESTART", "准备重启主进程")
+        self.save_all_ui_state()
         try:
             self.worker_manager.stop_all()
         except Exception:
@@ -5315,6 +5883,7 @@ class MainWindow(QMainWindow):
             w.log.refresh()
 
     def quit_app(self):
+        self.save_all_ui_state()
         self.worker_manager.stop_all()
         self.idle_monitor.stop()
         self.tray.hide()
@@ -5324,6 +5893,7 @@ class MainWindow(QMainWindow):
         behavior = self.db.get_setting("close_behavior", "ask")
         if behavior == "tray":
             event.ignore()
+            self.save_all_ui_state()
             self.hide()
             self.tray.showMessage(
                 APP_NAME, "程序已最小化到托盘，继续记录中。",
@@ -5331,6 +5901,7 @@ class MainWindow(QMainWindow):
             )
             return
         if behavior == "quit":
+            self.save_all_ui_state()
             self.worker_manager.stop_all()
             self.idle_monitor.stop()
             event.accept()
@@ -5341,27 +5912,36 @@ class MainWindow(QMainWindow):
         msg.setWindowTitle("关闭主窗口")
         msg.setText("是否最小化到托盘继续记录？")
         btn_tray = msg.addButton("最小化到托盘", QMessageBox.ButtonRole.AcceptRole)
-        btn_quit = msg.addButton("退出程序", QMessageBox.ButtonRole.RejectRole)
+        btn_quit = msg.addButton("退出程序", QMessageBox.ButtonRole.DestructiveRole)
+        btn_cancel = msg.addButton("取消", QMessageBox.ButtonRole.RejectRole)
+        msg.setEscapeButton(btn_cancel)
         cb = QCheckBox("不再提示")
         msg.setCheckBox(cb)
         apply_theme_to_message_box(msg)
         msg.exec()
-        if msg.clickedButton() == btn_tray:
+
+        clicked = msg.clickedButton()
+        if clicked == btn_tray:
             if cb.isChecked():
                 self.db.set_setting("close_behavior", "tray")
+            self.save_all_ui_state()
             event.ignore()
             self.hide()
             self.tray.showMessage(
                 APP_NAME, "程序已最小化到托盘，继续记录中。",
                 QSystemTrayIcon.MessageIcon.Information, 2000
             )
-        else:
+        elif clicked == btn_quit:
             if cb.isChecked():
                 self.db.set_setting("close_behavior", "quit")
+            self.save_all_ui_state()
             self.worker_manager.stop_all()
             self.idle_monitor.stop()
             event.accept()
             QApplication.quit()
+        else:
+            # 点击“取消”或右上角 X 关闭弹窗，均视为取消关闭主窗口
+            event.ignore()
 
     def toggle_theme(self):
         new = "dark" if theme_name() == "light" else "light"
