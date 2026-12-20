@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 CURRENT_SCHEMA_VERSION = 3
 
