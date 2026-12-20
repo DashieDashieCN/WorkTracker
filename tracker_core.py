@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.3.1"
+APP_VERSION = "1.3.2"
 
 CURRENT_SCHEMA_VERSION = 3
 
@@ -468,16 +468,41 @@ def get_foreground_process() -> Tuple[str, str]:
         return "", ""
 
 
+def _get_real_exe_path_for_autostart() -> str:
+    if os.name == "nt":
+        try:
+            buf = ctypes.create_unicode_buffer(32768)
+            n = ctypes.windll.kernel32.GetModuleFileNameW(None, buf, 32768)
+            if n > 0 and buf.value and os.path.isfile(buf.value):
+                return os.path.abspath(buf.value)
+        except Exception:
+            pass
+    return os.path.abspath(sys.argv[0])
+
+
 def set_autostart(enabled: bool):
     if os.name != "nt":
         return
     import winreg
     key_path = r"Software\Microsoft\Windows\CurrentVersion\Run"
     try:
-        key = winreg.OpenKey(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE)
+        key = winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_SET_VALUE
+        )
         if enabled:
-            if getattr(sys, "frozen", False):
-                cmd = f'"{sys.executable}"'
+            is_packaged = (
+                getattr(sys, "frozen", False)
+                or "__compiled__" in globals()
+                or getattr(sys, "compiled", False)
+                or (
+                    sys.argv
+                    and os.path.abspath(sys.argv[0]).lower().endswith(".exe")
+                )
+            )
+
+            if is_packaged:
+                exe_path = _get_real_exe_path_for_autostart()
+                cmd = f'"{exe_path}"'
             else:
                 exe = sys.executable
                 pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
@@ -485,6 +510,7 @@ def set_autostart(enabled: bool):
                     exe = pythonw
                 script = os.path.abspath(sys.argv[0])
                 cmd = f'"{exe}" "{script}"'
+
             winreg.SetValueEx(key, APP_NAME, 0, winreg.REG_SZ, cmd)
         else:
             try:

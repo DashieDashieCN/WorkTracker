@@ -14,7 +14,7 @@ import subprocess
 import psutil
 
 from PySide6.QtCore import (
-    Qt, QTimer, QSize, QFileInfo, QPointF, QRectF, QEvent,
+    Qt, QTimer, QSize, QFileInfo, QPoint, QPointF, QRectF, QEvent,
     QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl
 )
 from PySide6.QtGui import (
@@ -96,6 +96,8 @@ THEME_LIGHT = {
     "border": "#cfe3ff",
     "input_bg": "#ffffff",
     "input_border": "#b8cff5",
+    "combo_bg": "#ffffff",
+    "combo_border": "#b8cff5",
     "scroll_bg": "#eef4ff",
     "scroll_handle": "#3b82f6",
     "tab_bg": "#dbe9ff",
@@ -153,6 +155,8 @@ THEME_DARK = {
     "border": "#334155",
     "input_bg": "#0b1220",
     "input_border": "#334155",
+    "combo_bg": "#1e293b",
+    "combo_border": "#475569",
     "scroll_bg": "#0b1220",
     "scroll_handle": "#3b82f6",
     "tab_bg": "#1e293b",
@@ -207,12 +211,37 @@ def chart_total_color():
 _spin_icon_paths: Optional[Tuple[str, str, str, str]] = None
 
 
+def ui_cache_dir() -> str:
+    d = os.path.join(app_data_dir(), "ui_cache")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+
+def cleanup_legacy_ui_cache_files():
+    base = app_data_dir()
+    legacy = [
+        "spin_up_light.png", "spin_down_light.png",
+        "spin_up_dark.png", "spin_down_dark.png",
+        "combo_arrow_light.png", "combo_arrow_dark.png",
+        "checkbox_check_white.png",
+        "checkbox_check_hover_dark.png", "checkbox_check_hover_light.png",
+        "checkbox_check_hover_dark_v2.png", "checkbox_check_hover_light_v2.png",
+    ]
+    for fn in legacy:
+        p = os.path.join(base, fn)
+        if os.path.exists(p):
+            try:
+                os.remove(p)
+            except Exception:
+                pass
+
+
 def ensure_spin_icons():
     global _spin_icon_paths
     if _spin_icon_paths is not None:
         return _spin_icon_paths
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     paths = []
     specs = [
         ("spin_up_light.png", "#1f2937", True),
@@ -257,7 +286,7 @@ def ensure_combo_arrows():
     if _combo_arrow_paths is not None:
         return _combo_arrow_paths
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     paths = []
     specs = [
         ("combo_arrow_light.png", "#1f2937"),
@@ -315,7 +344,7 @@ def ensure_check_icon() -> str:
     if _check_icon_path is not None:
         return _check_icon_path
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     p = os.path.join(folder, "checkbox_check_white.png")
     if not os.path.exists(p):
         _make_check_pix(QColor("#ffffff"), 8.0).save(p, "PNG")
@@ -329,7 +358,7 @@ def ensure_check_hover_icon() -> str:
     if mode in _check_hover_icon_paths:
         return _check_hover_icon_paths[mode]
 
-    folder = app_data_dir()
+    folder = ui_cache_dir()
     name = f"checkbox_check_hover_{mode}_v2.png"
     p = os.path.join(folder, name)
     if not os.path.exists(p):
@@ -575,9 +604,9 @@ def apply_app_style(app):
             height: 12px;
         }}
         QComboBox QAbstractItemView {{
-            background: {t['input_bg']};
+            background: {t['combo_bg']};
             color: {t['text']};
-            border: 1px solid {t['input_border']};
+            border: 1px solid {t['combo_border']};
             outline: 0;
             selection-background-color: {t['accent']};
             selection-color: #ffffff;
@@ -596,9 +625,9 @@ def apply_app_style(app):
             color: #ffffff;
         }}
         QComboBox QListView {{
-            background: {t['input_bg']};
+            background: {t['combo_bg']};
             color: {t['text']};
-            border: 1px solid {t['input_border']};
+            border: 1px solid {t['combo_border']};
             outline: 0;
         }}
         QComboBox QListView::item {{
@@ -1893,10 +1922,15 @@ class SettingsDialog(QDialog):
                 font-size: 14px;
                 color: {t['text']};
             }}
-            QLineEdit, QComboBox, QSpinBox {{
+            QLineEdit, QSpinBox {{
                 font-size: 14px;
                 min-height: 30px;
                 padding: 2px 8px;
+            }}
+            QComboBox {{
+                font-size: 14px;
+                min-height: 30px;
+                padding: 2px 28px 2px 8px;
             }}
             QCheckBox {{
                 font-size: 14px;
@@ -1944,7 +1978,7 @@ class SettingsDialog(QDialog):
         self.idle_spin.setValue(int(self.db.get_setting("idle_threshold_min", "5")))
         form.addRow("闲置判定阈值：", self.idle_spin)
 
-        self.close_combo = QComboBox()
+        self.close_combo = HoverComboBox()
         self.close_combo.addItem("每次询问", "ask")
         self.close_combo.addItem("最小化到托盘", "tray")
         self.close_combo.addItem("直接退出", "quit")
@@ -1954,7 +1988,7 @@ class SettingsDialog(QDialog):
             self.close_combo.setCurrentIndex(idx)
         form.addRow("关闭主窗口时：", self.close_combo)
 
-        self.week_combo = QComboBox()
+        self.week_combo = HoverComboBox()
         self.week_combo.addItem("周一为一周开始", "mon")
         self.week_combo.addItem("周日为一周开始", "sun")
         idx = self.week_combo.findData(self.db.get_setting("week_start", "mon"))
@@ -3231,6 +3265,11 @@ class TaskPage(QWidget):
 
         self.chart_mode = "day"
         self.range_count = 30
+        self._mode_ranges = {
+            "day": 30,
+            "week": 10,
+            "month": 6,
+        }
 
         self._card_page_index = 0
         self._card_auto_scroll = True
@@ -3306,7 +3345,7 @@ class TaskPage(QWidget):
         ctrl.addStretch()
         ctrl.addWidget(QLabel("图表范围："))
 
-        self.range_combo = QComboBox()
+        self.range_combo = HoverComboBox()
         self.range_combo.addItems(["7天", "15天", "30天", "60天", "120天"])
         self.range_combo.setCurrentText("30天")
         self.range_combo.setMinimumWidth(110)
@@ -3566,20 +3605,30 @@ class TaskPage(QWidget):
         self.chart_mode = mode
         self.chart_mode_btns[mode].setChecked(True)
 
+        allowed = {
+            "day": [7, 15, 30, 60, 120],
+            "week": [5, 10, 15, 20],
+            "month": [6, 12, 24],
+        }
+        defaults = {"day": 30, "week": 10, "month": 6}
+
+        rc = self._mode_ranges.get(mode, defaults[mode])
+        if rc not in allowed[mode]:
+            rc = defaults[mode]
+        self._mode_ranges[mode] = rc
+        self.range_count = rc
+
         self.range_combo.blockSignals(True)
         self.range_combo.clear()
         if mode == "day":
             self.range_combo.addItems(["7天", "15天", "30天", "60天", "120天"])
-            self.range_combo.setCurrentText("30天")
-            self.range_count = 30
+            self.range_combo.setCurrentText(f"{rc}天")
         elif mode == "week":
             self.range_combo.addItems(["5周", "10周", "15周", "20周"])
-            self.range_combo.setCurrentText("10周")
-            self.range_count = 10
+            self.range_combo.setCurrentText(f"{rc}周")
         else:
             self.range_combo.addItems(["6个月", "12个月", "24个月"])
-            self.range_combo.setCurrentText("6个月")
-            self.range_count = 6
+            self.range_combo.setCurrentText(f"{rc}个月")
         self.range_combo.blockSignals(False)
         self.range_combo.setMinimumWidth(110)
         self.range_combo.view().setMinimumWidth(120)
@@ -3592,6 +3641,7 @@ class TaskPage(QWidget):
         if not digits:
             return
         self.range_count = int(digits)
+        self._mode_ranges[self.chart_mode] = self.range_count
         self.update_chart()
 
     def get_period_stats(self, force: bool = False):
@@ -4607,6 +4657,7 @@ class TaskPage(QWidget):
         state = {
             "chart_mode": self.chart_mode,
             "range_count": self.range_count,
+            "mode_ranges": dict(self._mode_ranges),
             "card_page_index": self._card_page_index,
             "card_auto_scroll": self._card_auto_scroll,
             "hidden_series": sorted(self._hidden_series),
@@ -4634,32 +4685,51 @@ class TaskPage(QWidget):
         mode = state.get("chart_mode")
         if mode in ("day", "week", "month"):
             self.chart_mode = mode
+
+            mr = state.get("mode_ranges")
+            if isinstance(mr, dict):
+                for k in ("day", "week", "month"):
+                    if k in mr:
+                        try:
+                            v = int(mr[k])
+                            if v > 0:
+                                self._mode_ranges[k] = v
+                        except Exception:
+                            pass
+            else:
+                try:
+                    rc_old = int(state.get("range_count", 0))
+                    if rc_old > 0:
+                        self._mode_ranges[mode] = rc_old
+                except Exception:
+                    pass
+
+            allowed = {
+                "day": [7, 15, 30, 60, 120],
+                "week": [5, 10, 15, 20],
+                "month": [6, 12, 24],
+            }
+            defaults = {"day": 30, "week": 10, "month": 6}
+
+            rc = self._mode_ranges.get(mode, defaults[mode])
+            if rc not in allowed[mode]:
+                rc = defaults[mode]
+                self._mode_ranges[mode] = rc
+            self.range_count = rc
+
             self.range_combo.blockSignals(True)
             self.range_combo.clear()
             if mode == "day":
                 self.range_combo.addItems(["7天", "15天", "30天", "60天", "120天"])
-                default_range = 30
-            elif mode == "week":
-                self.range_combo.addItems(["5周", "10周", "15周", "20周"])
-                default_range = 10
-            else:
-                self.range_combo.addItems(["6个月", "12个月", "24个月"])
-                default_range = 6
-
-            try:
-                rc = int(state.get("range_count", default_range))
-            except Exception:
-                rc = default_range
-            if rc <= 0:
-                rc = default_range
-            self.range_count = rc
-            if mode == "day":
                 self.range_combo.setCurrentText(f"{rc}天")
             elif mode == "week":
+                self.range_combo.addItems(["5周", "10周", "15周", "20周"])
                 self.range_combo.setCurrentText(f"{rc}周")
             else:
+                self.range_combo.addItems(["6个月", "12个月", "24个月"])
                 self.range_combo.setCurrentText(f"{rc}个月")
             self.range_combo.blockSignals(False)
+
             if mode in self.chart_mode_btns:
                 self.chart_mode_btns[mode].setChecked(True)
 
@@ -4901,6 +4971,10 @@ class ComboItemDelegate(QStyledItemDelegate):
         super().__init__(parent)
         self.view = view
 
+    def sizeHint(self, option, index):
+        fm = option.fontMetrics
+        return QSize(160, max(fm.height() + 16, 32))
+
     def paint(self, painter, option, index):
         opt = QStyleOptionViewItem(option)
         self.initStyleOption(opt, index)
@@ -4919,6 +4993,18 @@ class ComboItemDelegate(QStyledItemDelegate):
 
         super().paint(painter, opt, index)
 
+        # 选项之间绘制分隔线
+        model = index.model()
+        if model is not None and index.row() < model.rowCount() - 1:
+            y = opt.rect.top() + opt.rect.height() - 1
+            pen = QPen(QColor(t["border"]))
+            pen.setWidth(1)
+            painter.save()
+            painter.setClipRect(opt.rect)
+            painter.setPen(pen)
+            painter.drawLine(opt.rect.left() + 6, y, opt.rect.right() - 6, y)
+            painter.restore()
+
 
 class ComboHoverListView(QListView):
     def __init__(self, parent=None):
@@ -4929,8 +5015,11 @@ class ComboHoverListView(QListView):
         self.viewport().setMouseTracking(True)
         self.viewport().setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.setItemDelegate(ComboItemDelegate(self, self))
+        self.setUniformItemSizes(True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
         self.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
 
     def _update_hover(self, pos):
@@ -4957,6 +5046,175 @@ class ComboHoverListView(QListView):
             self._hover_row = -1
             self.viewport().update()
         super().leaveEvent(event)
+
+
+class ComboPopup(QFrame):
+    def __init__(self, combo: "HoverComboBox"):
+        super().__init__(
+            combo,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+        self.combo = combo
+        self.setObjectName("comboPopup")
+
+        lay = QVBoxLayout(self)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+
+        self.view = ComboHoverListView(self)
+        self.view.setModel(combo.model())
+        self.view.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.view.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.view.setUniformItemSizes(True)
+        self.view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.view.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        lay.addWidget(self.view)
+
+        self.view.clicked.connect(self._on_clicked)
+        self.view.activated.connect(self._on_clicked)
+
+        idx = combo.currentIndex()
+        if idx >= 0:
+            self.view.setCurrentIndex(self.view.model().index(idx, 0))
+
+        self.apply_theme()
+
+    def apply_theme(self):
+        t = theme()
+        self.setStyleSheet(f"""
+            QFrame#comboPopup {{
+                background: {t['combo_bg']};
+                border: 1px solid {t['combo_border']};
+                border-radius: 5px;
+            }}
+            QListView {{
+                background: transparent;
+                border: none;
+                outline: none;
+            }}
+        """)
+        self.view.viewport().setAutoFillBackground(False)
+
+    def _on_clicked(self, index):
+        if index.isValid():
+            self.combo.setCurrentIndex(index.row())
+            self.combo.hidePopup()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.combo.hidePopup()
+            self.combo.setFocus()
+            event.accept()
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            idx = self.view.currentIndex()
+            if idx.isValid():
+                self._on_clicked(idx)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
+    def hideEvent(self, event):
+        super().hideEvent(event)
+        if getattr(self.combo, "_popup", None) is self:
+            self.combo._popup = None
+        try:
+            self.combo._just_closed_ts = time.monotonic()
+        except Exception:
+            pass
+
+
+class HoverComboBox(QComboBox):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._popup: Optional[ComboPopup] = None
+        self._just_closed_ts = 0.0
+        self.setView(ComboHoverListView(self))
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setSizeAdjustPolicy(QComboBox.SizeAdjustPolicy.AdjustToContents)
+
+    def _calc_popup_geometry(self, popup: ComboPopup) -> QRect:
+        view = popup.view
+        rows = self.count()
+        if rows <= 0:
+            return QRect()
+
+        total_h = 0
+        for i in range(rows):
+            h = view.sizeHintForRow(i)
+            if h <= 0:
+                fm = self.fontMetrics()
+                h = max(fm.height() + 16, 32)
+            total_h += h
+
+        frame = 2
+        desired_h = total_h + frame
+        desired_w = max(self.width(), 140)
+
+        pos = self.mapToGlobal(QPoint(0, self.height()))
+        screen = self.screen() or QApplication.primaryScreen()
+        if screen is None:
+            return QRect(pos.x(), pos.y(), desired_w, desired_h)
+        avail = screen.availableGeometry()
+
+        space_below = avail.bottom() - pos.y() + 1
+        space_above = pos.y() - self.height() - avail.top()
+
+        if space_below >= desired_h:
+            return QRect(pos.x(), pos.y(), desired_w, desired_h)
+        if space_above >= desired_h:
+            return QRect(pos.x(), pos.y() - desired_h, desired_w, desired_h)
+
+        if space_below >= space_above:
+            h = max(60, space_below)
+            return QRect(pos.x(), pos.y(), desired_w, h)
+        h = max(60, space_above)
+        return QRect(pos.x(), pos.y() - h, desired_w, h)
+
+    def showPopup(self):
+        if self._popup is not None:
+            self.hidePopup()
+            return
+
+        # Popup 因点击外部被 Qt 自动关闭后，同一次点击还会到达 ComboBox；
+        # 短时间内的再次 showPopup 视为“再次点击关闭”，直接忽略。
+        if time.monotonic() - self._just_closed_ts < 0.15:
+            return
+
+        if self.count() <= 0:
+            return
+
+        popup = ComboPopup(self)
+        geo = self._calc_popup_geometry(popup)
+        if geo.isEmpty():
+            popup.deleteLater()
+            return
+
+        self._popup = popup
+        popup.setGeometry(geo)
+        popup.show()
+        popup.raise_()
+
+        idx = self.currentIndex()
+        if idx >= 0:
+            model_index = self.model().index(idx, 0)
+            if model_index.isValid():
+                popup.view.scrollTo(model_index)
+
+        popup.view.setFocus()
+
+    def hidePopup(self):
+        if self._popup is not None:
+            popup = self._popup
+            self._popup = None
+            popup.close()
+            popup.deleteLater()
+        else:
+            super().hidePopup()
+
+
 
 class HoverCursorFilter(QObject):
     def eventFilter(self, obj, event):
@@ -5982,6 +6240,7 @@ def main_gui():
     db = DB(db_path())
     set_theme_name(db.get_setting("theme", "light"))
     apply_app_style(app)
+    cleanup_legacy_ui_cache_files()
     cleanup_old_logs(db)
 
     hover_filter = HoverCursorFilter(app)
