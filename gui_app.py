@@ -15,7 +15,8 @@ import psutil
 
 from PySide6.QtCore import (
     Qt, QTimer, QSize, QFileInfo, QPoint, QPointF, QRectF, QEvent,
-    QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl
+    QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl,
+    QStandardPaths,
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QFont, QAction, QPalette,
@@ -749,6 +750,7 @@ ICON_ALIASES = {
     "mdi.arrow-up": ["mdi.arrow-up", "mdi.arrow-up-bold"],
     "mdi.arrow-down": ["mdi.arrow-down", "mdi.arrow-down-bold"],
     "mdi.power": ["mdi.power", "mdi.power-cycle"],
+    "mdi.desktop-classic": ["mdi.desktop-classic", "mdi.monitor"],
 }
 
 
@@ -1026,6 +1028,13 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         p.setPen(stroke_pen(4.5))
         p.drawArc(QRectF(12, 16, 40, 40), 90 * 16, 270 * 16)
         p.drawLine(32, 10, 32, 30)
+
+    elif key in ("desktop-classic", "monitor"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(4.5))
+        p.drawRoundedRect(QRectF(8, 12, 48, 30), 3, 3)
+        p.drawLine(24, 48, 40, 48)
+        p.drawLine(32, 42, 32, 48)
 
     elif key == "file":
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -1917,7 +1926,7 @@ class SettingsDialog(QDialog):
         self.db = db
         self.selected_db_dir = None
         self.setWindowTitle("设置")
-        self.resize(620, 640)
+        self.resize(620, 700)
 
         t = theme()
         self.setStyleSheet(f"""
@@ -2056,6 +2065,25 @@ class SettingsDialog(QDialog):
         self.autostart_cb.setChecked(self.db.get_setting("autostart", "0") == "1")
         form.addRow("", self.autostart_cb)
 
+        self.shortcut_btn = QPushButton(
+            ic("mdi.desktop-classic", t["text"]),
+            "添加桌面快捷方式"
+        )
+        self.shortcut_btn.setIconSize(QSize(16, 16))
+        self.shortcut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shortcut_btn.clicked.connect(self.create_desktop_shortcut)
+
+        self.shortcut_btn.ensurePolished()
+        fm = self.shortcut_btn.fontMetrics()
+        icon_w = self.shortcut_btn.iconSize().width() + 6 if not self.shortcut_btn.icon().isNull() else 0
+        self.shortcut_btn.setMinimumWidth(
+            max(150, fm.horizontalAdvance(self.shortcut_btn.text()) + icon_w + 32)
+        )
+        self.shortcut_btn.setMinimumHeight(max(30, fm.height() + 12))
+        self.shortcut_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
+        form.addRow("", self.shortcut_btn)
+
         self.tray_notify_cb = QCheckBox("最小化到托盘时显示提示")
         self.tray_notify_cb.setChecked(self.db.get_setting("tray_notify", "1") == "1")
         form.addRow("", self.tray_notify_cb)
@@ -2086,6 +2114,126 @@ class SettingsDialog(QDialog):
             os.startfile(p)
         except Exception:
             QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def create_desktop_shortcut(self):
+        try:
+            desktop = QStandardPaths.writableLocation(
+                QStandardPaths.StandardLocation.DesktopLocation
+            )
+        except Exception:
+            desktop = ""
+        if not desktop:
+            desktop = os.path.join(os.path.expanduser("~"), "Desktop")
+
+        if not os.path.isdir(desktop):
+            show_message(
+                self,
+                "添加桌面快捷方式",
+                f"未找到桌面目录：\n{desktop}",
+                QMessageBox.Icon.Warning
+            )
+            return
+
+        lnk_name = f"WorkTracker {APP_VERSION}.lnk"
+        lnk_path = os.path.join(desktop, lnk_name)
+
+        if os.path.exists(lnk_path):
+            if not confirm(
+                self,
+                "添加桌面快捷方式",
+                f"桌面快捷方式已存在：\n{lnk_name}\n是否覆盖？"
+            ):
+                show_message(
+                    self,
+                    "添加桌面快捷方式",
+                    "快捷方式已存在，未修改。",
+                    QMessageBox.Icon.Information
+                )
+                return
+
+        is_packaged = (
+            getattr(sys, "frozen", False)
+            or "__compiled__" in globals()
+            or getattr(sys, "compiled", False)
+            or (sys.argv and os.path.abspath(sys.argv[0]).lower().endswith(".exe"))
+        )
+
+        if is_packaged:
+            exe_path = _get_real_exe_path()
+            target = exe_path
+            args = ""
+            workdir = os.path.dirname(exe_path)
+            icon = exe_path
+        else:
+            exe = sys.executable
+            pythonw = os.path.join(os.path.dirname(exe), "pythonw.exe")
+            if os.path.exists(pythonw):
+                exe = pythonw
+            script = os.path.abspath(sys.argv[0])
+            target = exe
+            args = f'"{script}"'
+            workdir = os.path.dirname(script)
+            icon_path = resource_path("icon.ico")
+            icon = icon_path if os.path.exists(icon_path) else exe
+
+        try:
+            import subprocess
+
+            def esc(s: str) -> str:
+                return str(s).replace("'", "''")
+
+            ps = (
+                "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8;"
+                "$ws = New-Object -ComObject WScript.Shell;"
+                f"$sc = $ws.CreateShortcut('{esc(lnk_path)}');"
+                f"$sc.TargetPath = '{esc(target)}';"
+                f"$sc.WorkingDirectory = '{esc(workdir)}';"
+                f"$sc.Arguments = '{esc(args)}';"
+                f"$sc.IconLocation = '{esc(icon)}';"
+                "$sc.Save();"
+            )
+
+            kwargs = dict(
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="ignore",
+                timeout=15,
+            )
+            if os.name == "nt":
+                kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+
+            res = subprocess.run(
+                [
+                    "powershell", "-NoProfile", "-NonInteractive",
+                    "-ExecutionPolicy", "Bypass", "-Command", ps
+                ],
+                **kwargs
+            )
+
+            if res.returncode != 0 or not os.path.exists(lnk_path):
+                err = (res.stderr or res.stdout or "").strip()
+                show_message(
+                    self,
+                    "添加桌面快捷方式",
+                    f"创建失败：\n{err or '未知错误'}",
+                    QMessageBox.Icon.Critical
+                )
+                return
+
+            show_message(
+                self,
+                "添加桌面快捷方式",
+                f"创建成功：\n{lnk_path}",
+                QMessageBox.Icon.Information
+            )
+        except Exception as e:
+            show_message(
+                self,
+                "添加桌面快捷方式",
+                f"创建失败：\n{e}",
+                QMessageBox.Icon.Critical
+            )
 
     def accept(self):
         self.selected_db_dir = (
