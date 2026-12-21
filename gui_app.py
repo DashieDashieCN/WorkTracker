@@ -1484,12 +1484,6 @@ class ProcessSelectDialog(QDialog):
         top.addWidget(self.search, 1)
 
         th = theme()
-        self.file_btn.ensurePolished()
-        fm = self.file_btn.fontMetrics()
-        self.file_btn.setMinimumWidth(
-            max(96, fm.horizontalAdvance(self.file_btn.text()) + 16 + 6 + 28)
-        )
-        self.file_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.file_btn = QPushButton(ic("mdi.file", "#ffffff"), "从文件选择...")
         self.file_btn.setIconSize(QSize(16, 16))
         self.file_btn.setStyleSheet(f"""
@@ -1506,6 +1500,16 @@ class ProcessSelectDialog(QDialog):
             QPushButton:pressed {{ background: {th['accent_hover']}; }}
             QPushButton:focus {{ outline: none; }}
         """)
+
+        self.file_btn.ensurePolished()
+        fm = self.file_btn.fontMetrics()
+        icon_w = self.file_btn.iconSize().width() + 6 if not self.file_btn.icon().isNull() else 0
+        self.file_btn.setMinimumWidth(
+            max(96, fm.horizontalAdvance(self.file_btn.text()) + icon_w + 32)
+        )
+        self.file_btn.setMinimumHeight(max(30, fm.height() + 12))
+        self.file_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
         self.file_btn.clicked.connect(self.choose_file)
         top.addWidget(self.file_btn)
         layout.addLayout(top)
@@ -1750,7 +1754,9 @@ class TaskDialog(QDialog):
         for b in (self.add_btn, self.del_btn):
             b.ensurePolished()
             fm = b.fontMetrics()
-            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            icon_w = 0
+            if not b.icon().isNull():
+                icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(86, fm.horizontalAdvance(b.text()) + icon_w + 32))
             b.setMinimumHeight(max(30, fm.height() + 12))
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
@@ -2024,11 +2030,14 @@ class SettingsDialog(QDialog):
         open_dir_btn.clicked.connect(self.open_db_dir)
 
         for b in (browse_btn, open_dir_btn):
-            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             b.ensurePolished()
             fm = b.fontMetrics()
-            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            icon_w = 0
+            if not b.icon().isNull():
+                icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(76, fm.horizontalAdvance(b.text()) + icon_w + 28))
+            b.setMinimumHeight(max(30, fm.height() + 10))
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         db_dir_widget = QWidget()
         db_dir_layout = QHBoxLayout(db_dir_widget)
