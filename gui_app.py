@@ -1484,12 +1484,6 @@ class ProcessSelectDialog(QDialog):
         top.addWidget(self.search, 1)
 
         th = theme()
-        self.file_btn.ensurePolished()
-        fm = self.file_btn.fontMetrics()
-        self.file_btn.setMinimumWidth(
-            max(96, fm.horizontalAdvance(self.file_btn.text()) + 16 + 6 + 28)
-        )
-        self.file_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
         self.file_btn = QPushButton(ic("mdi.file", "#ffffff"), "从文件选择...")
         self.file_btn.setIconSize(QSize(16, 16))
         self.file_btn.setStyleSheet(f"""
@@ -1506,6 +1500,16 @@ class ProcessSelectDialog(QDialog):
             QPushButton:pressed {{ background: {th['accent_hover']}; }}
             QPushButton:focus {{ outline: none; }}
         """)
+
+        self.file_btn.ensurePolished()
+        fm = self.file_btn.fontMetrics()
+        icon_w = self.file_btn.iconSize().width() + 6 if not self.file_btn.icon().isNull() else 0
+        self.file_btn.setMinimumWidth(
+            max(96, fm.horizontalAdvance(self.file_btn.text()) + icon_w + 32)
+        )
+        self.file_btn.setMinimumHeight(max(30, fm.height() + 12))
+        self.file_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+
         self.file_btn.clicked.connect(self.choose_file)
         top.addWidget(self.file_btn)
         layout.addLayout(top)
@@ -1750,7 +1754,9 @@ class TaskDialog(QDialog):
         for b in (self.add_btn, self.del_btn):
             b.ensurePolished()
             fm = b.fontMetrics()
-            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            icon_w = 0
+            if not b.icon().isNull():
+                icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(86, fm.horizontalAdvance(b.text()) + icon_w + 32))
             b.setMinimumHeight(max(30, fm.height() + 12))
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
@@ -2024,11 +2030,14 @@ class SettingsDialog(QDialog):
         open_dir_btn.clicked.connect(self.open_db_dir)
 
         for b in (browse_btn, open_dir_btn):
-            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
             b.ensurePolished()
             fm = b.fontMetrics()
-            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
+            icon_w = 0
+            if not b.icon().isNull():
+                icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(76, fm.horizontalAdvance(b.text()) + icon_w + 28))
+            b.setMinimumHeight(max(30, fm.height() + 10))
+            b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         db_dir_widget = QWidget()
         db_dir_layout = QHBoxLayout(db_dir_widget)
@@ -2046,6 +2055,10 @@ class SettingsDialog(QDialog):
         self.autostart_cb = QCheckBox("开机自启动")
         self.autostart_cb.setChecked(self.db.get_setting("autostart", "0") == "1")
         form.addRow("", self.autostart_cb)
+
+        self.tray_notify_cb = QCheckBox("最小化到托盘时显示提示")
+        self.tray_notify_cb.setChecked(self.db.get_setting("tray_notify", "1") == "1")
+        form.addRow("", self.tray_notify_cb)
 
         layout.addLayout(form)
         layout.addStretch(1)
@@ -2089,6 +2102,7 @@ class SettingsDialog(QDialog):
         self.db.set_setting("card_scroll_interval", str(self.scroll_spin.value()))
         self.db.set_setting("log_retention_days", str(self.log_days_spin.value()))
         self.db.set_setting("avg_prorate", "1" if self.prorate_cb.isChecked() else "0")
+        self.db.set_setting("tray_notify", "1" if self.tray_notify_cb.isChecked() else "0")
         cleanup_old_logs(self.db)
         super().accept()
 
@@ -2550,6 +2564,7 @@ class TodoWidget(QFrame):
         root.addLayout(bottom)
 
         self.input.textChanged.connect(self.update_submit_state)
+        self.input.returnPressed.connect(lambda: self.submit(False))
         self.submit_btn.clicked.connect(lambda: self.submit(False))
         self.submit_imp_btn.clicked.connect(lambda: self.submit(True))
         self.update_submit_state()
@@ -4514,6 +4529,29 @@ class TaskPage(QWidget):
         self.legend_widget.updateGeometry()
         self.update_legend_styles()
 
+    def _make_total_legend_pixmap(self, hidden: bool) -> QPixmap:
+        t = theme()
+        c = QColor("#cccccc" if hidden else chart_total_color())
+        bg = QColor(t["top_bg"])
+
+        pix = QPixmap(34, 20)
+        pix.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pix)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        pen = QPen(c)
+        pen.setWidthF(2.6)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawLine(3, 10, 31, 10)
+
+        p.setBrush(bg)
+        p.setPen(QPen(c, 2.0))
+        p.drawEllipse(QPointF(17, 10), 3.6, 3.6)
+
+        p.end()
+        return pix
+
     def update_legend_styles(self):
         t = theme()
         for key, info in self._legend_items.items():
@@ -4521,10 +4559,16 @@ class TaskPage(QWidget):
             color = info["color"]
             sw = info["sw"]
             lbl = info["lbl"]
-            sw.setStyleSheet(
-                f"background:{'#cccccc' if hidden else color};"
-                "border-radius:4px;border:none;"
-            )
+
+            if key == "__total__":
+                sw.setStyleSheet("background:transparent; border:none;")
+                sw.setPixmap(self._make_total_legend_pixmap(hidden))
+            else:
+                sw.setStyleSheet(
+                    f"background:{'#cccccc' if hidden else color};"
+                    "border-radius:4px;border:none;"
+                )
+
             lbl.setStyleSheet(
                 f"font-size:15px;font-weight:600;"
                 f"color:{t['text_soft'] if hidden else t['text']};"
@@ -4542,21 +4586,8 @@ class TaskPage(QWidget):
         if key == "__total__":
             sw = QLabel()
             sw.setFixedSize(34, 20)
-            pix = QPixmap(34, 20)
-            pix.fill(Qt.GlobalColor.transparent)
-            p = QPainter(pix)
-            p.setRenderHint(QPainter.RenderHint.Antialiasing)
-            c = QColor("#cccccc" if hidden else color)
-            pen = QPen(c)
-            pen.setWidth(3)
-            p.setPen(pen)
-            p.drawLine(2, 10, 32, 10)
-            p.setBrush(QColor(t["chart_bg"]))
-            p.setPen(QPen(c, 2))
-            p.drawEllipse(14, 6, 6, 6)
-            p.end()
-            sw.setPixmap(pix)
             sw.setStyleSheet("border:none;background:transparent;")
+            sw.setPixmap(self._make_total_legend_pixmap(hidden))
         else:
             sw = QLabel()
             sw.setFixedSize(18, 18)
@@ -6153,10 +6184,7 @@ class MainWindow(QMainWindow):
             event.ignore()
             self.save_all_ui_state()
             self.hide()
-            self.tray.showMessage(
-                APP_NAME, "程序已最小化到托盘，继续记录中。",
-                QSystemTrayIcon.MessageIcon.Information, 2000
-            )
+            self.show_tray_message("程序已最小化到托盘，继续记录中。")
             return
         if behavior == "quit":
             self.save_all_ui_state()
@@ -6185,10 +6213,7 @@ class MainWindow(QMainWindow):
             self.save_all_ui_state()
             event.ignore()
             self.hide()
-            self.tray.showMessage(
-                APP_NAME, "程序已最小化到托盘，继续记录中。",
-                QSystemTrayIcon.MessageIcon.Information, 2000
-            )
+            self.show_tray_message("程序已最小化到托盘，继续记录中。")
         elif clicked == btn_quit:
             if cb.isChecked():
                 self.db.set_setting("close_behavior", "quit")
@@ -6225,12 +6250,31 @@ class MainWindow(QMainWindow):
         self.act_quit.setIcon(ic("mdi.exit-to-app", t["text"]))
         self.tray.setIcon(app_icon())
 
+    def show_tray_message(self, text: str, msec: int = 2000):
+        try:
+            if self.db.get_setting("tray_notify", "1") != "1":
+                return
+        except Exception:
+            pass
+        self.tray.showMessage(
+            APP_NAME, text,
+            QSystemTrayIcon.MessageIcon.Information, msec
+        )
+
 
 def main_gui():
     log_main_event("MAIN_START", f"主进程启动 pid={os.getpid()} argv={sys.argv}")
 
     app = QApplication(sys.argv)
     app.setStyle("Fusion")
+    app.setApplicationName(APP_NAME)
+    app.setApplicationDisplayName(APP_NAME)
+    app.setOrganizationName(APP_NAME)
+    if os.name == "nt":
+        try:
+            ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("WorkTracker.App")
+        except Exception:
+            pass
 
     single = SingleInstance()
     if not single.try_acquire():

@@ -11,7 +11,7 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.3.2"
+APP_VERSION = "1.4.0"
 
 CURRENT_SCHEMA_VERSION = 3
 
@@ -662,6 +662,7 @@ class DB:
             "card_scroll_interval": "3",
             "avg_prorate": "1",
             "log_retention_days": "7",
+            "tray_notify": "1",
         }
         for k, v in defaults.items():
             self.conn.execute(
