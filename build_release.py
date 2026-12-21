@@ -88,6 +88,16 @@ def human_size(n: int) -> str:
     return f"{n:.1f} GB"
 
 
+def open_folder(path: Path):
+    try:
+        if os.name == "nt":
+            os.startfile(str(path))
+        else:
+            subprocess.Popen(["xdg-open", str(path)])
+    except Exception as e:
+        print(f"无法自动打开目录: {e}")
+
+
 def main():
     clean_build = "--clean" in sys.argv[1:]
     version = read_version()
@@ -150,6 +160,10 @@ def main():
         print(f"发布包大小: {human_size(zip_path.stat().st_size)}")
 
     print("完成。分发时请发布整个 work_tracker.dist 目录或生成的 zip。")
+
+    if "--no-open" not in sys.argv[1:]:
+        print(f"打开输出目录: {OUTPUT_DIR}")
+        open_folder(OUTPUT_DIR)
 
 
 if __name__ == "__main__":
