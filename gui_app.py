@@ -809,6 +809,7 @@ ICON_ALIASES = {
     "mdi.power": ["mdi.power", "mdi.power-cycle"],
     "mdi.desktop-classic": ["mdi.desktop-classic", "mdi.monitor"],
     "mdi.chevron-left": ["mdi.chevron-left", "mdi.menu-left"],
+    "mdi.chevron-up": ["mdi.chevron-up", "mdi.menu-up"],
 }
 
 
@@ -1036,6 +1037,12 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         path.lineTo(10, 50)
         path.closeSubpath()
         p.drawPath(path)
+
+    elif key in ("chevron-up", "menu-up"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(16, 40, 32, 24)
+        p.drawLine(32, 24, 48, 40)
 
     elif key in ("chevron-down", "menu-down"):
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -4056,6 +4063,228 @@ class LinkTextButton(QPushButton):
         self.apply_style()
 
 
+class FadeOverlay(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("mdFadeOverlay")
+        self.setStyleSheet(
+            "QWidget#mdFadeOverlay { background: transparent; border: none; }"
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+
+    def paintEvent(self, event):
+        t = theme()
+        c = QColor(t["card_bg"])
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        g = QLinearGradient(0, 0, 0, max(1, self.height()))
+        c0 = QColor(c)
+        c0.setAlpha(0)
+        c1 = QColor(c)
+        c1.setAlpha(255)
+        g.setColorAt(0.0, c0)
+        g.setColorAt(1.0, c1)
+
+        p.fillRect(self.rect(), g)
+        p.end()
+
+
+class CollapsibleMarkdownPreview(QWidget):
+    def __init__(self, content: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("collapsibleMdPreview")
+        self.setStyleSheet(
+            "QWidget#collapsibleMdPreview { background: transparent; border: none; }"
+        )
+        self.content = content or ""
+        self.expanded = False
+        self._updating = False
+        self._last_width = -1
+        self._full_height = 0
+        self._has_overflow = False
+        self._max_height = 214
+
+        t = theme()
+        self.browser = QTextBrowser(self)
+        self.browser.setObjectName("collapsibleMdBrowser")
+        self.browser.setFrameShape(QFrame.Shape.NoFrame)
+        self.browser.setOpenExternalLinks(True)
+        self.browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.browser.setStyleSheet(
+            f"QTextBrowser#collapsibleMdBrowser{{background:transparent;border:none;color:{t['text']};}}"
+        )
+        self.browser.setMarkdown(self.content)
+        doc = self.browser.document()
+        doc.setDocumentMargin(4)
+        self.browser.setDocument(doc)
+        self.browser.verticalScrollBar().setEnabled(False)
+
+        self.overlay = FadeOverlay(self)
+
+        self.show_all_btn = LinkTextButton(
+            "全部显示", "mdi.chevron-down", kind="link", parent=self
+        )
+        self.show_all_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.show_all_btn.clicked.connect(self.expand_content)
+        self.show_all_btn.setVisible(False)
+
+        self.collapse_btn = LinkTextButton(
+            "收起", "mdi.chevron-up", kind="link", parent=self
+        )
+        self.collapse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.collapse_btn.clicked.connect(self.collapse_content)
+        self.collapse_btn.setVisible(False)
+
+        for w in (
+            self,
+            self.browser,
+            self.browser.viewport(),
+            self.overlay,
+            self.show_all_btn,
+            self.collapse_btn,
+        ):
+            w.installEventFilter(self)
+
+        self.setMinimumHeight(40)
+
+    def _forward_wheel_to_outer(self, event) -> bool:
+        p = self.parentWidget()
+        while p is not None:
+            if isinstance(p, QScrollArea):
+                vp = p.viewport()
+                if vp is not None:
+                    QApplication.sendEvent(vp, event)
+                return True
+            p = p.parentWidget()
+        return True
+
+    def eventFilter(self, obj, event):
+        if event.type() == QEvent.Type.Wheel:
+            if obj in (
+                self,
+                self.browser,
+                self.browser.viewport(),
+                self.overlay,
+                self.show_all_btn,
+                self.collapse_btn,
+            ):
+                return self._forward_wheel_to_outer(event)
+        return super().eventFilter(obj, event)
+
+    def _calc_doc_height(self, width: int) -> int:
+        import math
+        w = max(40, width)
+        doc = self.browser.document()
+        doc.setTextWidth(w)
+        h = doc.size().height()
+        return int(math.ceil(h)) + 2
+
+    def expand_content(self):
+        self.expanded = True
+        self._update_layout(force=True)
+        self.updateGeometry()
+
+    def collapse_content(self):
+        self.expanded = False
+        self._update_layout(force=True)
+        self.updateGeometry()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._deferred_update_layout)
+
+    def _deferred_update_layout(self):
+        try:
+            self._update_layout(force=True)
+        except RuntimeError:
+            return
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._update_layout()
+
+    def _update_layout(self, force: bool = False):
+        if self._updating:
+            return
+        try:
+            w = self.width()
+        except RuntimeError:
+            return
+        if w <= 20:
+            return
+        if not force and w == self._last_width:
+            return
+
+        self._updating = True
+        try:
+            self._last_width = w
+            full_h = self._calc_doc_height(w)
+            self._full_height = full_h
+            self._has_overflow = full_h > self._max_height
+
+            if not self._has_overflow:
+                self.expanded = False
+                self.overlay.setVisible(False)
+                self.show_all_btn.setVisible(False)
+                self.collapse_btn.setVisible(False)
+                self.browser.setGeometry(0, 0, w, full_h)
+                self.browser.verticalScrollBar().setValue(0)
+                self.setFixedHeight(full_h)
+                return
+
+            if self.expanded:
+                self._layout_expanded(w, full_h)
+            else:
+                self._layout_collapsed(w)
+        finally:
+            self._updating = False
+
+    def _layout_collapsed(self, w: int):
+        h = self._max_height
+        self.browser.setGeometry(0, 0, w, h)
+        self.browser.verticalScrollBar().setValue(0)
+
+        overlay_h = min(64, max(46, h // 3))
+        self.overlay.setGeometry(0, max(0, h - overlay_h), w, overlay_h)
+        self.overlay.setVisible(True)
+        self.overlay.raise_()
+
+        self.collapse_btn.setVisible(False)
+
+        self.show_all_btn.setVisible(True)
+        self.show_all_btn.ensurePolished()
+        sh = self.show_all_btn.sizeHint()
+        bw = max(96, sh.width() + 16)
+        bh = max(28, sh.height() + 6)
+        bx = max(0, (w - bw) // 2)
+        by = max(0, h - bh - 4)
+        self.show_all_btn.setGeometry(bx, by, bw, bh)
+        self.show_all_btn.raise_()
+
+        self.setFixedHeight(h)
+
+    def _layout_expanded(self, w: int, full_h: int):
+        self.show_all_btn.setVisible(False)
+        self.overlay.setVisible(False)
+
+        self.collapse_btn.setVisible(True)
+        self.collapse_btn.ensurePolished()
+        sh = self.collapse_btn.sizeHint()
+        bw = max(72, sh.width() + 16)
+        bh = max(28, sh.height() + 6)
+        bx = max(0, (w - bw) // 2)
+
+        self.browser.setGeometry(0, 0, w, full_h)
+        self.browser.verticalScrollBar().setValue(0)
+
+        self.collapse_btn.setGeometry(bx, full_h + 4, bw, bh)
+        self.collapse_btn.raise_()
+
+        self.setFixedHeight(full_h + bh + 10)
+
+
 class DiaryWidget(QFrame):
     def __init__(self, db: DB, task_id: int, parent=None):
         super().__init__(parent)
@@ -4266,19 +4495,8 @@ class DiaryWidget(QFrame):
         v.addWidget(bar)
 
         if content and content.strip():
-            md = QTextBrowser()
-            md.setMarkdown(content)
-            md.setOpenExternalLinks(True)
-            md.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            md.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-            md.setStyleSheet(
-                f"QTextBrowser{{background:transparent;border:none;color:{t['text']};}}"
-            )
-            lines = max(1, content.count("\n") + 1)
-            visible_lines = min(10, lines)
-            h = visible_lines * 20 + 14
-            md.setFixedHeight(h)
-            v.addWidget(md)
+            preview = CollapsibleMarkdownPreview(content, parent=box)
+            v.addWidget(preview)
 
         return box
 
