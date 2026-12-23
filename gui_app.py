@@ -16,11 +16,12 @@ import psutil
 from PySide6.QtCore import (
     Qt, QTimer, QSize, QFileInfo, QPoint, QPointF, QRectF, QEvent,
     QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl,
-    QStandardPaths,
+    QStandardPaths, QDate,
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QFont, QAction, QPalette,
-    QPen, QPainterPath, QPolygonF, QCursor, QDesktopServices
+    QPen, QPainterPath, QPolygonF, QCursor, QDesktopServices,
+    QTextCharFormat, QLinearGradient,
 )
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QFrame,
@@ -32,6 +33,7 @@ from PySide6.QtWidgets import (
     QTableWidgetItem, QHeaderView, QAbstractItemView, QRadioButton,
     QButtonGroup, QStyledItemDelegate, QStyleOptionViewItem, QStyle,
     QSizePolicy, QFileDialog, QGridLayout, QBoxLayout, QSpacerItem,
+    QDateEdit, QInputDialog, QCalendarWidget, QGraphicsOpacityEffect,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -57,6 +59,7 @@ from tracker_core import (
     CURRENT_SCHEMA_VERSION,
     set_db_path, log_main_event, main_log_path,
     log_main_event, main_log_path, logs_dir, cleanup_old_logs,
+    norm_proc_name, display_proc_name, proc_display_name,
 )
 
 try:
@@ -476,14 +479,14 @@ def apply_app_style(app):
             color: {t['text_soft']};
             border-color: {t['panel_border']};
         }}
-        QLineEdit, QComboBox, QSpinBox, QPlainTextEdit, QTextBrowser,
+        QLineEdit, QComboBox, QSpinBox, QDateEdit, QPlainTextEdit, QTextBrowser,
         QListWidget, QTableWidget {{
             background: {t['input_bg']};
             color: {t['text']};
             border: 1px solid {t['input_border']};
             border-radius: 5px;
         }}
-        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QPlainTextEdit:focus {{
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QPlainTextEdit:focus {{
             border: 1px solid {t['accent']};
         }}
         QScrollArea {{
@@ -568,6 +571,55 @@ def apply_app_style(app):
             image: url("{combo_arrow_icon}");
             width: 12px;
             height: 12px;
+        }}
+        QDateEdit {{
+            padding: 4px 28px 4px 8px;
+            min-height: 22px;
+            outline: none;
+        }}
+        QDateEdit:hover {{
+            border-color: {t['accent']};
+        }}
+        QDateEdit::drop-down {{
+            subcontrol-origin: padding;
+            subcontrol-position: top right;
+            width: 26px;
+            border: none;
+            background: transparent;
+        }}
+        QDateEdit::down-arrow {{
+            image: url("{combo_arrow_icon}");
+            width: 12px;
+            height: 12px;
+        }}
+                QCalendarWidget {{
+            background: {t['card_bg']};
+            color: {t['text']};
+        }}
+        QCalendarWidget QWidget#qt_calendar_navigationbar {{
+            background: {t['panel']};
+            border-bottom: 1px solid {t['border']};
+        }}
+        QCalendarWidget QToolButton {{
+            color: {t['text_strong']};
+            background: transparent;
+            border: none;
+            border-radius: 4px;
+            padding: 4px 6px;
+            font-weight: bold;
+        }}
+        QCalendarWidget QToolButton:hover {{
+            background: {t['tab_hover']};
+        }}
+        QCalendarWidget QAbstractItemView {{
+            background: {t['card_bg']};
+            color: {t['text']};
+            selection-background-color: {t['accent']};
+            selection-color: #ffffff;
+            outline: none;
+        }}
+        QCalendarWidget QAbstractItemView:disabled {{
+            color: {t['text_soft']};
         }}
         QSpinBox {{
             padding: 4px 28px 4px 8px;
@@ -720,10 +772,15 @@ def apply_app_style(app):
             border: 1px solid {t['border']};
             padding: 4px;
         }}
-        QToolTip {{
-            background: {t['card_bg']};
+        QToolTip, QTipLabel {{
+            background-color: {t['card_bg']};
             color: {t['text']};
             border: 1px solid {t['border']};
+            padding: 4px 6px;
+        }}
+        QTipLabel QLabel {{
+            background-color: transparent;
+            color: {t['text']};
         }}
     """)
 
@@ -751,6 +808,7 @@ ICON_ALIASES = {
     "mdi.arrow-down": ["mdi.arrow-down", "mdi.arrow-down-bold"],
     "mdi.power": ["mdi.power", "mdi.power-cycle"],
     "mdi.desktop-classic": ["mdi.desktop-classic", "mdi.monitor"],
+    "mdi.chevron-left": ["mdi.chevron-left", "mdi.menu-left"],
 }
 
 
@@ -990,6 +1048,12 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         p.setPen(stroke_pen(5.0))
         p.drawLine(24, 16, 40, 32)
         p.drawLine(40, 32, 24, 48)
+
+    elif key in ("chevron-left", "menu-left"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawLine(40, 16, 24, 32)
+        p.drawLine(24, 32, 40, 48)
 
     elif key == "play":
         p.setBrush(c)
@@ -1549,8 +1613,11 @@ class ProcessSelectDialog(QDialog):
         self.name_edit.setPlaceholderText("例如 blender")
         self.path_edit = QLineEdit()
         self.path_edit.setPlaceholderText("按路径匹配时填写完整可执行文件路径，可留空")
+        self.alias_edit = QLineEdit()
+        self.alias_edit.setPlaceholderText("可选，留空则显示原名")
         form.addRow("进程名：", self.name_edit)
         form.addRow("进程路径：", self.path_edit)
+        form.addRow("显示别名：", self.alias_edit)
 
         match_widget = QWidget()
         ml = QHBoxLayout(match_widget)
@@ -1699,7 +1766,8 @@ class ProcessSelectDialog(QDialog):
         if match_type == "path" and not path:
             show_message(self, "提示", "按路径匹配时必须填写进程路径", QMessageBox.Icon.Warning)
             return
-        self.result_data = (name, match_type, path)
+        alias = self.alias_edit.text().strip()
+        self.result_data = (name, match_type, path, alias)
         super().accept()
 
 
@@ -1730,9 +1798,12 @@ class TaskDialog(QDialog):
         row = QHBoxLayout()
         th = theme()
         self.add_btn = QPushButton(ic("mdi.plus", "#ffffff"), "添加进程")
+        self.alias_btn = QPushButton(ic("mdi.pencil", th["text"]), "设置别名")
         self.del_btn = QPushButton(ic("mdi.delete", "#ffffff"), "删除选中进程")
         self.add_btn.setIconSize(QSize(16, 16))
+        self.alias_btn.setIconSize(QSize(16, 16))
         self.del_btn.setIconSize(QSize(16, 16))
+
         self.add_btn.setStyleSheet(f"""
             QPushButton{{
                 background:{th['accent']};
@@ -1744,6 +1815,19 @@ class TaskDialog(QDialog):
             }}
             QPushButton:hover{{background:{th['accent_hover']};}}
             QPushButton:pressed{{background:{th['accent_hover']};}}
+            QPushButton:focus{{outline:none;}}
+        """)
+        self.alias_btn.setStyleSheet(f"""
+            QPushButton{{
+                background:{th['card_bg']};
+                color:{th['text']};
+                border:1px solid {th['border']};
+                border-radius:6px;
+                padding:5px 12px;
+                outline:none;
+            }}
+            QPushButton:hover{{background:{th['tab_hover']};}}
+            QPushButton:pressed{{background:{th['panel_border']};}}
             QPushButton:focus{{outline:none;}}
         """)
         self.del_btn.setStyleSheet(f"""
@@ -1760,22 +1844,22 @@ class TaskDialog(QDialog):
             QPushButton:focus{{outline:none;}}
         """)
 
-        for b in (self.add_btn, self.del_btn):
+        for b in (self.add_btn, self.alias_btn, self.del_btn):
             b.ensurePolished()
             fm = b.fontMetrics()
-            icon_w = 0
-            if not b.icon().isNull():
-                icon_w = b.icon().actualSize(b.iconSize()).width() + 6
+            icon_w = b.iconSize().width() + 6 if not b.icon().isNull() else 0
             b.setMinimumWidth(max(86, fm.horizontalAdvance(b.text()) + icon_w + 32))
             b.setMinimumHeight(max(30, fm.height() + 12))
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         row.addWidget(self.add_btn)
+        row.addWidget(self.alias_btn)
         row.addWidget(self.del_btn)
         row.addStretch()
         layout.addLayout(row)
 
         self.add_btn.clicked.connect(self.add_process)
+        self.alias_btn.clicked.connect(self.set_process_alias)
         self.del_btn.clicked.connect(self.del_process)
 
         btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
@@ -1791,6 +1875,7 @@ class TaskDialog(QDialog):
                     "name": r["name"],
                     "match_type": r["match_type"],
                     "path": r["path"] or "",
+                    "alias": r["alias"] or "",
                     "deleted": bool(r["deleted"])
                 })
         self.refresh_list()
@@ -1801,20 +1886,27 @@ class TaskDialog(QDialog):
             if p["deleted"]:
                 continue
             mt = "按名称" if p["match_type"] == "name" else "按路径"
-            text = f"{display_proc_name(p['name'])}  [{mt}]"
+            disp = proc_display_name(p)
+            text = f"{disp}  [{mt}]"
             item = QListWidgetItem(text)
             item.setIcon(process_icon(p["name"], p["path"]))
             item.setData(Qt.ItemDataRole.UserRole, i)
-            if p["path"]:
-                item.setToolTip(f"匹配路径：{p['path']}")
+            tips = []
+            if (p.get("alias") or "").strip():
+                tips.append(display_proc_name(p["name"]))
+            if p.get("path"):
+                tips.append(p["path"])
+            if tips:
+                item.setToolTip("\n".join(tips))
             self.listw.addItem(item)
 
     def add_process(self):
         dlg = ProcessSelectDialog(self)
         if dlg.exec() != QDialog.DialogCode.Accepted:
             return
-        name, match_type, path = dlg.result_data
+        name, match_type, path, alias = dlg.result_data
         name = display_proc_name(name)
+        alias = (alias or "").strip()
 
         for p in self.processes:
             same_name = norm_proc_name(p["name"]) == norm_proc_name(name)
@@ -1826,9 +1918,15 @@ class TaskDialog(QDialog):
             if same_name and same_type and (match_type == "name" or same_path):
                 if p["deleted"]:
                     p["deleted"] = False
+                    p["alias"] = alias
                     self.refresh_list()
                     return
-                show_message(self, "提示", "该进程已在追踪列表中")
+                if alias != (p.get("alias") or "").strip():
+                    p["alias"] = alias
+                    self.refresh_list()
+                    show_message(self, "提示", "该进程已在追踪列表中，已更新别名")
+                else:
+                    show_message(self, "提示", "该进程已在追踪列表中")
                 return
 
         self.processes.append({
@@ -1836,6 +1934,7 @@ class TaskDialog(QDialog):
             "name": name,
             "match_type": match_type,
             "path": path,
+            "alias": alias,
             "deleted": False
         })
         self.refresh_list()
@@ -1852,6 +1951,26 @@ class TaskDialog(QDialog):
         p["deleted"] = True
         self.refresh_list()
 
+    def set_process_alias(self):
+        item = self.listw.currentItem()
+        if not item:
+            show_message(self, "提示", "请先选择要设置别名的进程")
+            return
+        idx = item.data(Qt.ItemDataRole.UserRole)
+        p = self.processes[idx]
+        current = p.get("alias", "") or ""
+        text, ok = QInputDialog.getText(
+            self,
+            "设置进程别名",
+            f"为 {display_proc_name(p['name'])} 设置显示别名（留空则显示原名）：",
+            QLineEdit.EchoMode.Normal,
+            current
+        )
+        if not ok:
+            return
+        p["alias"] = text.strip()
+        self.refresh_list()
+
     def accept(self):
         name = self.name_edit.text().strip()
         if not name:
@@ -1864,9 +1983,13 @@ class TaskDialog(QDialog):
         for p in self.processes:
             if p["id"] is None:
                 if not p["deleted"]:
-                    self.db.add_process(self.task_id, p["name"], p["match_type"], p["path"])
+                    self.db.add_process(
+                        self.task_id, p["name"], p["match_type"], p["path"],
+                        p.get("alias", "")
+                    )
             else:
                 self.db.update_process_deleted(p["id"], 1 if p["deleted"] else 0)
+                self.db.update_process_alias(p["id"], p.get("alias", ""))
         super().accept()
 
 
@@ -2366,10 +2489,27 @@ class TodoCheckButton(QPushButton):
         super().leaveEvent(event)
 
 
+LOG_EVENT_VISUALS = {
+    "process_start": ("mdi.play", "success"),
+    "process_end": ("mdi.stop", "danger"),
+    "fg_start": ("mdi.arrow-up", "success"),
+    "fg_end": ("mdi.arrow-down", "danger"),
+    "idle_start": ("mdi.pause", "warning"),
+    "idle_end": ("mdi.play", "warning"),
+    "app_start": ("mdi.power", "success"),
+    "app_stop": ("mdi.power", "danger"),
+}
+
+
+def log_event_visual(event_type: str):
+    return LOG_EVENT_VISUALS.get(event_type, ("mdi.dots-horizontal", "text"))
+
+
 class LogRowWidget(QWidget):
     def __init__(self, proc_icon: QIcon, ev_icon: QIcon, text: str, color: QColor, parent=None):
         super().__init__(parent)
-        self.setStyleSheet("background: transparent;")
+        self.setObjectName("logRowWidget")
+        self.setStyleSheet("QWidget#logRowWidget { background: transparent; }")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
         lay = QHBoxLayout(self)
@@ -2380,12 +2520,14 @@ class LogRowWidget(QWidget):
         proc_lbl.setFixedSize(18, 18)
         proc_lbl.setPixmap(proc_icon.pixmap(18, 18))
         proc_lbl.setStyleSheet("border: none; background: transparent;")
+        proc_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(proc_lbl)
 
         ev_lbl = QLabel()
         ev_lbl.setFixedSize(16, 16)
         ev_lbl.setPixmap(ev_icon.pixmap(16, 16))
         ev_lbl.setStyleSheet("border: none; background: transparent;")
+        ev_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(ev_lbl)
 
         text_lbl = QLabel(text)
@@ -2393,7 +2535,600 @@ class LogRowWidget(QWidget):
             f"border: none; background: transparent; "
             f"color: {color.name()}; font-size: 13px;"
         )
+        text_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
         lay.addWidget(text_lbl, 1)
+
+
+def format_log_detail(detail: str, p) -> str:
+    if p is None:
+        return detail
+    orig = display_proc_name(p["name"])
+    disp = proc_display_name(p)
+    if disp and disp != orig and orig:
+        return detail.replace(orig, disp)
+    return detail
+
+
+class ProcFilterChip(QFrame):
+    clicked = Signal()
+
+    def __init__(self, proc, selected: bool = False, parent=None):
+        super().__init__(parent)
+        self.proc = proc
+        self.selected = selected
+        self.setObjectName("procFilterChip")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
+        h = QHBoxLayout(self)
+        h.setContentsMargins(6, 2, 8, 2)
+        h.setSpacing(4)
+
+        icon_lbl = QLabel()
+        icon_lbl.setFixedSize(20, 20)
+        icon_lbl.setPixmap(process_icon(proc["name"], proc["path"]).pixmap(18, 18))
+        icon_lbl.setStyleSheet("border:none; background:transparent;")
+        icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        h.addWidget(icon_lbl)
+
+        name_lbl = QLabel(proc_display_name(proc))
+        name_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        h.addWidget(name_lbl)
+        self.name_lbl = name_lbl
+
+        if proc["name"] != "全部":
+            try:
+                alias = proc["alias"] or ""
+            except (KeyError, IndexError, TypeError):
+                alias = ""
+            if alias.strip():
+                self.setToolTip(display_proc_name(proc["name"]))
+
+        self.apply_theme()
+
+    def apply_theme(self):
+        t = theme()
+        if self.selected:
+            bg = t["accent_light"]
+            border = t["accent"]
+            fg = t["text_strong"]
+        else:
+            bg = t["log_proc_bg"]
+            border = t["log_proc_border"]
+            fg = t["text"]
+        self.setStyleSheet(f"""
+            QFrame#procFilterChip {{
+                background: {bg};
+                border: 1px solid {border};
+                border-radius: 12px;
+            }}
+            QFrame#procFilterChip:hover {{
+                border-color: {t['accent']};
+            }}
+        """)
+        self.name_lbl.setObjectName("procChipName")
+        self.name_lbl.setStyleSheet(
+            f"QLabel#procChipName {{ color:{fg}; border:none; background:transparent; font-weight:600; }}"
+        )
+
+    def mousePressEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton:
+            self.clicked.emit()
+            event.accept()
+            return
+        super().mousePressEvent(event)
+
+
+class AllLogsDialog(QDialog):
+    def __init__(self, db: DB, task_id: int, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.task_id = task_id
+        self.page = 0
+        self.page_size = 100
+        self._loading = False
+
+        self.setWindowTitle("全部监控日志")
+        self.resize(980, 720)
+        self.setObjectName("allLogsDialog")
+
+        t = theme()
+        pal = self.palette()
+        pal.setColor(QPalette.ColorRole.Window, QColor(t["bg"]))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Base, QColor(t["input_bg"]))
+        pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
+        pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
+        self.setPalette(pal)
+        self.setAutoFillBackground(True)
+
+        self.setStyleSheet(f"""
+            QDialog#allLogsDialog {{
+                background: {t['bg']};
+                color: {t['text']};
+            }}
+            QDialog#allLogsDialog QLabel {{
+                background: transparent;
+                color: {t['text']};
+            }}
+            QDialog#allLogsDialog QListWidget {{
+                background: {t['panel']};
+                color: {t['text']};
+                border: 1px solid {t['panel_border']};
+                border-radius: 6px;
+                outline: none;
+            }}
+            QDialog#allLogsDialog QListWidget::item {{
+                padding: 0;
+            }}
+            QDialog#allLogsDialog QListWidget::item:hover {{
+                background: {t['tab_hover']};
+            }}
+            QDialog#allLogsDialog QPushButton {{
+                background: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border']};
+                border-radius: 5px;
+                padding: 4px 10px;
+                outline: none;
+            }}
+            QDialog#allLogsDialog QPushButton:hover {{
+                background: {t['tab_hover']};
+            }}
+            QDialog#allLogsDialog QPushButton:disabled {{
+                background: {t['panel']};
+                color: {t['text_soft']};
+                border-color: {t['panel_border']};
+            }}
+        """)
+
+        root = QVBoxLayout(self)
+        root.setContentsMargins(12, 12, 12, 12)
+        root.setSpacing(8)
+
+        # 日期筛选
+        date_row = QHBoxLayout()
+        date_row.setSpacing(8)
+        date_row.addWidget(QLabel("日期筛选："))
+
+        self.date_mode_combo = HoverComboBox()
+        self.date_mode_combo.addItem("全部日期", "all")
+        self.date_mode_combo.addItem("单日", "single")
+        self.date_mode_combo.addItem("日期范围", "range")
+        self.date_mode_combo.setMinimumWidth(110)
+        date_row.addWidget(self.date_mode_combo)
+
+        self.start_date_edit = QDateEdit()
+        self.start_date_edit.setCalendarPopup(True)
+        self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
+        self.start_date_edit.setDate(QDate.currentDate().addDays(-7))
+        self.style_date_edit(self.start_date_edit)
+        date_row.addWidget(self.start_date_edit)
+
+        self.date_sep_lbl = QLabel("至")
+        date_row.addWidget(self.date_sep_lbl)
+
+        self.end_date_edit = QDateEdit()
+        self.end_date_edit.setCalendarPopup(True)
+        self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
+        self.end_date_edit.setDate(QDate.currentDate())
+        self.style_date_edit(self.end_date_edit)
+        date_row.addWidget(self.end_date_edit)
+
+        date_row.addStretch()
+        root.addLayout(date_row)
+
+        # 进程与分页
+        top = QHBoxLayout()
+        top.setSpacing(8)
+
+        top.addWidget(QLabel("进程筛选："))
+        self.proc_combo = HoverComboBox()
+        self.proc_combo.addItem("全部进程", None)
+        procs = self.db.get_processes(self.task_id, include_deleted=True)
+        for p in procs:
+            self.proc_combo.addItem(proc_display_name(p), p["id"])
+            if (p["alias"] or "").strip():
+                idx = self.proc_combo.count() - 1
+                self.proc_combo.setItemData(
+                    idx,
+                    display_proc_name(p["name"]),
+                    Qt.ItemDataRole.ToolTipRole
+                )
+        self.proc_combo.setMinimumWidth(180)
+        top.addWidget(self.proc_combo)
+
+        top.addSpacing(8)
+        top.addWidget(QLabel("每页："))
+        self.size_combo = HoverComboBox()
+        for n in (50, 100, 200):
+            self.size_combo.addItem(f"{n} 条", n)
+        self.size_combo.setCurrentIndex(1)
+        self.size_combo.setMinimumWidth(100)
+        top.addWidget(self.size_combo)
+        top.addStretch()
+
+        self.prev_btn = QPushButton(ic("mdi.chevron-left", t["text"]), "上一页")
+        self.prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.next_btn = QPushButton(ic("mdi.chevron-right", t["text"]), "下一页")
+        self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        for b in (self.prev_btn, self.next_btn):
+            b.setIconSize(QSize(16, 16))
+        top.addWidget(self.prev_btn)
+        self.page_lbl = QLabel("")
+        top.addWidget(self.page_lbl)
+        top.addWidget(self.next_btn)
+
+        root.addLayout(top)
+
+        self.list = QListWidget()
+        self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.setStyleSheet(f"""
+            QListWidget {{
+                background: {t['panel']};
+                border: 1px solid {t['panel_border']};
+                border-radius: 6px;
+                color: {t['text']};
+                outline: none;
+            }}
+            QListWidget::item {{
+                padding: 0;
+            }}
+            QListWidget::item:hover {{
+                background: {t['tab_hover']};
+            }}
+        """)
+        self.list.setWordWrap(True)
+        self.list.setIconSize(QSize(18, 18))
+        self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        root.addWidget(self.list, 1)
+
+        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        localize_dialog_buttons(btns)
+        btns.rejected.connect(self.reject)
+        root.addWidget(btns)
+
+        self.prev_btn.clicked.connect(self.prev_page)
+        self.next_btn.clicked.connect(self.next_page)
+        self.proc_combo.currentIndexChanged.connect(self.on_filter_changed)
+        self.size_combo.currentIndexChanged.connect(self.on_page_size_changed)
+        self.date_mode_combo.currentIndexChanged.connect(self.on_date_mode_changed)
+        self.start_date_edit.dateChanged.connect(self.on_filter_changed)
+        self.end_date_edit.dateChanged.connect(self.on_filter_changed)
+
+        self.on_date_mode_changed()
+
+    def style_date_edit(self, date_edit: QDateEdit):
+        cal = date_edit.calendarWidget()
+        if cal is None:
+            return
+
+        t = theme()
+        cal.setGridVisible(False)
+        cal.setVerticalHeaderFormat(
+            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+        )
+        cal.setFirstDayOfWeek(
+            Qt.DayOfWeek.Monday
+            if self.db.get_setting("week_start", "mon") == "mon"
+            else Qt.DayOfWeek.Sunday
+        )
+
+        pal = cal.palette()
+        pal.setColor(QPalette.ColorRole.Window, QColor(t["card_bg"]))
+        pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Base, QColor(t["input_bg"]))
+        pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["panel"]))
+        pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
+        pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
+        pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+        cal.setPalette(pal)
+
+        header_fmt = QTextCharFormat()
+        header_fmt.setForeground(QColor(t["text_strong"]))
+        header_fmt.setFontWeight(QFont.Weight.Bold)
+        cal.setHeaderTextFormat(header_fmt)
+
+        weekday_fmt = QTextCharFormat()
+        weekday_fmt.setForeground(QColor(t["text"]))
+        for day in (
+                Qt.DayOfWeek.Monday,
+                Qt.DayOfWeek.Tuesday,
+                Qt.DayOfWeek.Wednesday,
+                Qt.DayOfWeek.Thursday,
+                Qt.DayOfWeek.Friday,
+        ):
+            cal.setWeekdayTextFormat(day, weekday_fmt)
+
+        weekend_fmt = QTextCharFormat()
+        weekend_fmt.setForeground(QColor(t["danger"]))
+        cal.setWeekdayTextFormat(Qt.DayOfWeek.Saturday, weekend_fmt)
+        cal.setWeekdayTextFormat(Qt.DayOfWeek.Sunday, weekend_fmt)
+
+        cal.setStyleSheet(f"""
+            QCalendarWidget QWidget#qt_calendar_navigationbar {{
+                background-color: {t['panel']};
+                border-bottom: 1px solid {t['border']};
+            }}
+            QCalendarWidget QToolButton {{
+                color: {t['text_strong']};
+                background-color: transparent;
+                border: none;
+                border-radius: 4px;
+                padding: 4px 6px;
+                font-weight: bold;
+            }}
+            QCalendarWidget QToolButton:hover {{
+                background-color: {t['tab_hover']};
+            }}
+            QCalendarWidget QMenu {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                border: 1px solid {t['border']};
+            }}
+            QCalendarWidget QAbstractItemView {{
+                background-color: {t['card_bg']};
+                color: {t['text']};
+                selection-background-color: {t['accent']};
+                selection-color: #ffffff;
+                outline: none;
+            }}
+            QCalendarWidget QAbstractItemView:disabled {{
+                color: {t['text_soft']};
+            }}
+        """)
+
+        self._set_calendar_arrows(cal, t)
+        QTimer.singleShot(0, lambda c=cal, th=t: self._set_calendar_arrows(c, th))
+
+    def _set_calendar_arrows(self, cal: QCalendarWidget, th: dict):
+        try:
+            for btn in cal.findChildren(QToolButton):
+                name = (btn.objectName() or "").lower()
+                if "prev" in name:
+                    btn.setArrowType(Qt.ArrowType.NoArrow)
+                    btn.setIcon(ic("mdi.chevron-left", th["text_strong"]))
+                    btn.setIconSize(QSize(16, 16))
+                    btn.setText("")
+                elif "next" in name:
+                    btn.setArrowType(Qt.ArrowType.NoArrow)
+                    btn.setIcon(ic("mdi.chevron-right", th["text_strong"]))
+                    btn.setIconSize(QSize(16, 16))
+                    btn.setText("")
+        except Exception:
+            pass
+
+    def current_proc_id(self):
+        data = self.proc_combo.currentData()
+        return data if isinstance(data, int) else None
+
+    def current_date_filter(self):
+        mode = self.date_mode_combo.currentData()
+        if mode == "all":
+            return None, None
+
+        sd = self.start_date_edit.date()
+        start_d = date(sd.year(), sd.month(), sd.day())
+
+        if mode == "single":
+            return day_start_ts(start_d), day_end_ts(start_d)
+
+        ed = self.end_date_edit.date()
+        end_d = date(ed.year(), ed.month(), ed.day())
+        if end_d < start_d:
+            start_d, end_d = end_d, start_d
+        return day_start_ts(start_d), day_end_ts(end_d)
+
+    def on_date_mode_changed(self):
+        if self._loading:
+            return
+        mode = self.date_mode_combo.currentData()
+        show_start = mode in ("single", "range")
+        show_end = mode == "range"
+        self.start_date_edit.setVisible(show_start)
+        self.end_date_edit.setVisible(show_end)
+        self.date_sep_lbl.setVisible(show_end)
+        self.on_filter_changed()
+
+    def on_filter_changed(self):
+        if self._loading:
+            return
+        self.page = 0
+        self.load_page()
+
+    def on_page_size_changed(self):
+        if self._loading:
+            return
+        data = self.size_combo.currentData()
+        if isinstance(data, int) and data > 0:
+            self.page_size = data
+        self.page = 0
+        self.load_page()
+
+    def prev_page(self):
+        if self.page > 0:
+            self.page -= 1
+            self.load_page()
+
+    def next_page(self):
+        start_ts, end_ts = self.current_date_filter()
+        total = self.db.count_logs(
+            self.task_id,
+            process_id=self.current_proc_id(),
+            start_ts=start_ts,
+            end_ts=end_ts,
+        )
+        total_pages = max(1, (total + self.page_size - 1) // self.page_size)
+        if self.page + 1 < total_pages:
+            self.page += 1
+            self.load_page()
+
+    def load_page(self):
+        self._loading = True
+        try:
+            pid = self.current_proc_id()
+            start_ts, end_ts = self.current_date_filter()
+
+            total = self.db.count_logs(
+                self.task_id,
+                process_id=pid,
+                start_ts=start_ts,
+                end_ts=end_ts,
+            )
+            total_pages = max(1, (total + self.page_size - 1) // self.page_size)
+            if self.page >= total_pages:
+                self.page = total_pages - 1
+            if self.page < 0:
+                self.page = 0
+
+            rows = self.db.get_logs_page(
+                self.task_id,
+                offset=self.page * self.page_size,
+                limit=self.page_size,
+                process_id=pid,
+                start_ts=start_ts,
+                end_ts=end_ts,
+            )
+
+            procs = {p["id"]: p for p in self.db.get_processes(self.task_id, include_deleted=True)}
+            t = theme()
+            self.list.clear()
+
+            for r in rows:
+                dt = datetime.fromtimestamp(r["ts"]).strftime("%Y-%m-%d %H:%M:%S")
+                et = r["event_type"]
+                icon_name, color_key = log_event_visual(et)
+                fg = QColor(t[color_key])
+                ev_icon = ic(icon_name, t[color_key])
+
+                proc_id = r["process_id"]
+                p = procs.get(proc_id) if proc_id is not None else None
+                if p is not None:
+                    proc_icon = process_icon(p["name"], p["path"])
+                    orig_detail = r["detail"]
+                    disp_detail = format_log_detail(orig_detail, p)
+                    if (p["alias"] or "").strip():
+                        tooltip = f"{display_proc_name(p['name'])}\n{orig_detail}"
+                    else:
+                        tooltip = orig_detail
+                else:
+                    proc_icon = ic("mdi.dots-horizontal", t["text_muted"])
+                    disp_detail = r["detail"]
+                    tooltip = r["detail"]
+
+                text = f"[{dt}] {disp_detail}"
+                item = QListWidgetItem()
+                item.setToolTip(tooltip)
+                w = LogRowWidget(proc_icon, ev_icon, text, fg)
+                item.setSizeHint(w.sizeHint())
+                self.list.addItem(item)
+                self.list.setItemWidget(item, w)
+
+            self.page_lbl.setText(
+                f"第 {self.page + 1} / {total_pages} 页，共 {total} 条"
+            )
+            self.prev_btn.setEnabled(self.page > 0)
+            self.next_btn.setEnabled(self.page + 1 < total_pages)
+        finally:
+            self._loading = False
+
+class ScrollArrowButton(QPushButton):
+    def __init__(self, side: str, parent=None):
+        super().__init__(parent)
+        self.side = side  # "left" or "right"
+        self._hovered = False
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setFlat(True)
+        self.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setStyleSheet(
+            "QPushButton{border:none;background:transparent;padding:0;margin:0;outline:none;}"
+        )
+
+    def enterEvent(self, event):
+        self._hovered = True
+        self.update()
+        super().enterEvent(event)
+
+    def leaveEvent(self, event):
+        self._hovered = False
+        self.update()
+        super().leaveEvent(event)
+
+    def paintEvent(self, event):
+        t = theme()
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0:
+            return
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        base_col = QColor(t["tab_hover"] if self._hovered else t["panel"])
+        r, g, b = base_col.red(), base_col.green(), base_col.blue()
+        opaque = QColor(r, g, b, 255)
+        transparent = QColor(r, g, b, 0)
+
+        grad = QLinearGradient(0, 0, w, 0)
+        if self.side == "left":
+            grad.setColorAt(0.0, opaque)
+            grad.setColorAt(0.62, opaque)
+            grad.setColorAt(1.0, transparent)
+        else:
+            grad.setColorAt(0.0, transparent)
+            grad.setColorAt(0.38, opaque)
+            grad.setColorAt(1.0, opaque)
+
+        p.fillRect(self.rect(), grad)
+
+        if self._hovered:
+            fg = QColor(t["accent"])
+            halo = QColor(t["accent_light"])
+        else:
+            fg = QColor(t["text"])
+            if theme_name() == "light":
+                halo = QColor(255, 255, 255, 220)
+            else:
+                halo = QColor(15, 23, 42, 220)
+
+        icon_w = 14
+        margin = 4
+        cy = h / 2.0
+
+        if self.side == "left":
+            cx = margin + icon_w / 2.0
+            path = QPainterPath()
+            path.moveTo(cx + 3.5, cy - 6.0)
+            path.lineTo(cx - 3.5, cy)
+            path.lineTo(cx + 3.5, cy + 6.0)
+        else:
+            cx = w - margin - icon_w / 2.0
+            path = QPainterPath()
+            path.moveTo(cx - 3.5, cy - 6.0)
+            path.lineTo(cx + 3.5, cy)
+            path.lineTo(cx - 3.5, cy + 6.0)
+
+        pen_halo = QPen(halo)
+        pen_halo.setWidthF(5.2)
+        pen_halo.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen_halo.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen_halo)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawPath(path)
+
+        pen_main = QPen(fg)
+        pen_main.setWidthF(2.6)
+        pen_main.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen_main.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        p.setPen(pen_main)
+        p.drawPath(path)
+
+        p.end()
 
 
 class LogWidget(QFrame):
@@ -2401,6 +3136,8 @@ class LogWidget(QFrame):
         super().__init__(parent)
         self.db = db
         self.task_id = task_id
+        self._filter_process_id = None
+        self._arrow_shown_state = {"left": False, "right": False}
         self.setObjectName("panel")
 
         t = theme()
@@ -2411,45 +3148,106 @@ class LogWidget(QFrame):
         root.setContentsMargins(8, 8, 8, 8)
         root.setSpacing(6)
 
-        self.title_lbl = QLabel("监控日志")
+        title_row = QHBoxLayout()
+        title_row.setContentsMargins(0, 0, 0, 0)
+        self.title_lbl = QLabel("监控日志（今日）")
         self.title_lbl.setStyleSheet(
             f"font-weight:bold; font-size:15px; border:none; color:{t['text_strong']};"
         )
-        root.addWidget(self.title_lbl)
+        title_row.addWidget(self.title_lbl)
+        title_row.addStretch(1)
+
+        self.view_all_btn = LinkTextButton("查看全部", "mdi.eye", kind="link")
+        self.view_all_btn.clicked.connect(self.open_all_logs)
+        title_row.addWidget(self.view_all_btn)
+        root.addLayout(title_row)
+
+        # 进程筛选栏容器：滚动区占满全部宽度，左右箭头悬浮覆盖在其上
+        self.proc_bar = QWidget()
+        self.proc_bar.setFixedHeight(46)
+        self.proc_bar.setObjectName("logProcBar")
+        self.proc_bar.setStyleSheet("QWidget#logProcBar { background: transparent; }")
+        self.proc_bar.installEventFilter(self)
+
+        bar_lay = QHBoxLayout(self.proc_bar)
+        bar_lay.setContentsMargins(0, 0, 0, 0)
+        bar_lay.setSpacing(0)
 
         self.proc_scroll = QScrollArea()
         self.proc_scroll.setWidgetResizable(True)
         self.proc_scroll.setFrameShape(QFrame.Shape.NoFrame)
         self.proc_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.proc_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
+        self.proc_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.proc_scroll.setFixedHeight(46)
         self.proc_scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
+        self.proc_scroll.installEventFilter(self)
+        self.proc_scroll.viewport().installEventFilter(self)
+        bar_lay.addWidget(self.proc_scroll)
 
         self.proc_widget = QWidget()
-        self.proc_widget.setStyleSheet("background:transparent;")
+        self.proc_widget.setObjectName("logProcWidget")
+        self.proc_widget.setStyleSheet("QWidget#logProcWidget { background: transparent; }")
+        self.proc_widget.installEventFilter(self)
         self.proc_layout = QHBoxLayout(self.proc_widget)
-        self.proc_layout.setContentsMargins(2, 0, 2, 0)
+        self.proc_layout.setContentsMargins(16, 0, 16, 0)
         self.proc_layout.setSpacing(8)
         self.proc_scroll.setWidget(self.proc_widget)
-        root.addWidget(self.proc_scroll)
+        root.addWidget(self.proc_bar)
+
+        # 悬浮左右箭头
+        self.proc_left_btn = ScrollArrowButton("left", self.proc_bar)
+        self.proc_left_btn.setFixedSize(34, 46)
+        self.proc_left_btn.setToolTip("向左滚动")
+        self.proc_left_btn.setVisible(False)
+        self.proc_left_btn.clicked.connect(lambda: self.smooth_scroll_proc_chips(-100))
+
+        self.proc_right_btn = ScrollArrowButton("right", self.proc_bar)
+        self.proc_right_btn.setFixedSize(34, 46)
+        self.proc_right_btn.setToolTip("向右滚动")
+        self.proc_right_btn.setVisible(False)
+        self.proc_right_btn.clicked.connect(lambda: self.smooth_scroll_proc_chips(100))
+
+        self._arrow_effects = {}
+        self._arrow_anims = {}
+        for side, btn in (("left", self.proc_left_btn), ("right", self.proc_right_btn)):
+            eff = QGraphicsOpacityEffect(btn)
+            eff.setOpacity(0.0)
+            btn.setGraphicsEffect(eff)
+            anim = QPropertyAnimation(eff, b"opacity", self)
+            anim.setDuration(180)
+            anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+            self._arrow_effects[side] = eff
+            self._arrow_anims[side] = anim
+
+        self._chip_anim = QPropertyAnimation(
+            self.proc_scroll.horizontalScrollBar(), b"value", self
+        )
+        self._chip_anim.setDuration(180)
+        self._chip_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self.proc_scroll.horizontalScrollBar().valueChanged.connect(
+            self.update_proc_arrow_visibility
+        )
+        self.proc_scroll.horizontalScrollBar().rangeChanged.connect(
+            self.update_proc_arrow_visibility
+        )
 
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.setStyleSheet(f"""
-                    QListWidget {{
-                        background: transparent;
-                        border: none;
-                        color: {t['text']};
-                        outline: none;
-                    }}
-                    QListWidget::item {{
-                        padding: 0;
-                    }}
-                    QListWidget::item:hover {{
-                        background: {t['tab_hover']};
-                    }}
-                """)
+            QListWidget {{
+                background: transparent;
+                border: none;
+                color: {t['text']};
+                outline: none;
+            }}
+            QListWidget::item {{
+                padding: 0;
+            }}
+            QListWidget::item:hover {{
+                background: {t['tab_hover']};
+            }}
+        """)
         self.list.setWordWrap(True)
         self.list.setIconSize(QSize(18, 18))
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
@@ -2463,15 +3261,136 @@ class LogWidget(QFrame):
 
         self.refresh_proc_list()
         self.refresh()
+        QTimer.singleShot(0, self.reposition_proc_arrows)
+
+    def reposition_proc_arrows(self):
+        if not hasattr(self, "proc_bar"):
+            return
+        w = self.proc_bar.width()
+        h = self.proc_bar.height()
+        bw = 34
+        self.proc_left_btn.setGeometry(0, 0, bw, h)
+        self.proc_right_btn.setGeometry(max(0, w - bw), 0, bw, h)
+        self.proc_left_btn.raise_()
+        self.proc_right_btn.raise_()
+
+    def _set_arrow_visible(self, side: str, show: bool):
+        if self._arrow_shown_state.get(side) == show:
+            anim = self._arrow_anims[side]
+            if anim.state() != QPropertyAnimation.State.Running:
+                return
+
+        self._arrow_shown_state[side] = show
+        btn = self.proc_left_btn if side == "left" else self.proc_right_btn
+        eff = self._arrow_effects[side]
+        anim = self._arrow_anims[side]
+        anim.stop()
+
+        if show:
+            btn.setVisible(True)
+            btn.raise_()
+            start = eff.opacity()
+            if start >= 0.99:
+                start = 0.0
+            anim.setStartValue(start)
+            anim.setEndValue(1.0)
+            anim.start()
+        else:
+            start = eff.opacity()
+            anim.setStartValue(start)
+            anim.setEndValue(0.0)
+            anim.start()
+            QTimer.singleShot(200, lambda s=side: self._finalize_arrow_hide(s))
+
+    def _finalize_arrow_hide(self, side: str):
+        if self._arrow_shown_state.get(side):
+            return
+        btn = self.proc_left_btn if side == "left" else self.proc_right_btn
+        eff = self._arrow_effects[side]
+        if eff.opacity() < 0.05:
+            btn.setVisible(False)
+
+    def smooth_scroll_proc_chips(self, delta_px: int):
+        sb = self.proc_scroll.horizontalScrollBar()
+        if self._chip_anim.state() == QPropertyAnimation.State.Running:
+            base = int(self._chip_anim.endValue())
+        else:
+            base = sb.value()
+        target = max(sb.minimum(), min(sb.maximum(), base + delta_px))
+        if target == sb.value() and target == base:
+            return
+        self._chip_anim.stop()
+        self._chip_anim.setStartValue(sb.value())
+        self._chip_anim.setEndValue(target)
+        self._chip_anim.start()
+
+    def update_proc_arrow_visibility(self, *args):
+        sb = self.proc_scroll.horizontalScrollBar()
+        can_left = sb.value() > sb.minimum()
+        can_right = sb.value() < sb.maximum()
+        self._set_arrow_visible("left", can_left)
+        self._set_arrow_visible("right", can_right)
+
+    def eventFilter(self, obj, event):
+        if obj is self.proc_bar and event.type() == QEvent.Type.Resize:
+            self.reposition_proc_arrows()
+            return super().eventFilter(obj, event)
+
+        if event.type() == QEvent.Type.Wheel:
+            if (
+                obj in (
+                    self.proc_bar,
+                    self.proc_scroll,
+                    self.proc_scroll.viewport(),
+                    self.proc_widget,
+                )
+                or self.proc_widget.isAncestorOf(obj)
+            ):
+                sb = self.proc_scroll.horizontalScrollBar()
+                if sb.maximum() > 0:
+                    pd = event.pixelDelta()
+                    if not pd.isNull():
+                        pixels = -pd.x() - pd.y()
+                    else:
+                        delta = event.angleDelta().y()
+                        if delta == 0:
+                            delta = event.angleDelta().x()
+                        if delta == 0:
+                            return super().eventFilter(obj, event)
+                        pixels = -int(round(delta / 120.0 * 90))
+                    if pixels != 0:
+                        self.smooth_scroll_proc_chips(pixels)
+                        event.accept()
+                        return True
+        return super().eventFilter(obj, event)
 
     def _auto_refresh(self):
         if self.isVisible():
             self.refresh_proc_list()
             self.refresh()
 
+    def open_all_logs(self):
+        dlg = AllLogsDialog(self.db, self.task_id, self)
+        dlg.exec()
+
+    def _on_chip_clicked(self, proc_id):
+        if self._filter_process_id == proc_id:
+            self._filter_process_id = None
+        else:
+            self._filter_process_id = proc_id
+        self._last_proc_sig = None
+        self.refresh_proc_list()
+        self._last_sig = None
+        self.refresh()
+
     def refresh_proc_list(self):
         procs = list(self.db.get_processes(self.task_id, include_deleted=False))
-        sig = [(p["id"], p["name"], p["path"]) for p in procs]
+        active_ids = {p["id"] for p in procs}
+        if self._filter_process_id is not None and self._filter_process_id not in active_ids:
+            self._filter_process_id = None
+
+        sig = [(p["id"], p["name"], p["path"], p["alias"]) for p in procs]
+        sig.append(("__filter__", self._filter_process_id))
         if sig == self._last_proc_sig:
             return
         self._last_proc_sig = sig
@@ -2483,46 +3402,46 @@ class LogWidget(QFrame):
                 w.deleteLater()
 
         t = theme()
+
+        all_chip = ProcFilterChip(
+            {"name": "全部", "path": "", "alias": ""},
+            selected=(self._filter_process_id is None)
+        )
+        all_chip.clicked.connect(lambda: self._on_chip_clicked(None))
+        self.proc_layout.addWidget(all_chip)
+
         if not procs:
             lbl = QLabel("暂无追踪进程")
             lbl.setStyleSheet(f"color:{t['text_muted']}; border:none;")
             self.proc_layout.addWidget(lbl)
             self.proc_layout.addStretch()
+            QTimer.singleShot(0, self.update_proc_arrow_visibility)
             return
 
         for p in procs:
-            box = QFrame()
-            box.setStyleSheet(f"""
-                QFrame {{
-                    background: {t['log_proc_bg']};
-                    border: 1px solid {t['log_proc_border']};
-                    border-radius: 12px;
-                }}
-            """)
-            h = QHBoxLayout(box)
-            h.setContentsMargins(6, 2, 8, 2)
-            h.setSpacing(4)
-
-            icon_lbl = QLabel()
-            icon_lbl.setFixedSize(20, 20)
-            icon_lbl.setPixmap(process_icon(p["name"], p["path"]).pixmap(18, 18))
-            icon_lbl.setStyleSheet("border:none; background:transparent;")
-            h.addWidget(icon_lbl)
-
-            name_lbl = QLabel(display_proc_name(p["name"]))
-            name_lbl.setStyleSheet(
-                f"color:{t['text']}; border:none; background:transparent; font-weight:600;"
+            chip = ProcFilterChip(
+                p,
+                selected=(self._filter_process_id == p["id"])
             )
-            h.addWidget(name_lbl)
-            self.proc_layout.addWidget(box)
+            chip.clicked.connect(lambda pid=p["id"]: self._on_chip_clicked(pid))
+            self.proc_layout.addWidget(chip)
 
         self.proc_layout.addStretch()
         self.proc_widget.adjustSize()
         self.proc_widget.updateGeometry()
+        QTimer.singleShot(0, self.update_proc_arrow_visibility)
 
     def refresh(self):
-        rows = self.db.get_logs(self.task_id, 200)
-        sig = [(r["id"], r["ts"], r["event_type"], r["process_id"], r["detail"]) for r in rows]
+        rows = self.db.get_logs_today(
+            self.task_id,
+            process_id=self._filter_process_id,
+            limit=500,
+        )
+        sig = [
+            (r["id"], r["ts"], r["event_type"], r["process_id"], r["detail"])
+            for r in rows
+        ]
+        sig.append(("__filter__", self._filter_process_id))
         if sig == self._last_sig:
             return
         self._last_sig = sig
@@ -2531,22 +3450,10 @@ class LogWidget(QFrame):
         t = theme()
         self.list.clear()
 
-        event_icon_map = {
-            "process_start": ("mdi.play", "success"),
-            "process_end": ("mdi.stop", "danger"),
-            "fg_start": ("mdi.arrow-up", "success"),
-            "fg_end": ("mdi.arrow-down", "danger"),
-            "idle_start": ("mdi.pause", "warning"),
-            "idle_end": ("mdi.play", "warning"),
-            "app_start": ("mdi.power", "success"),
-            "app_stop": ("mdi.power", "danger"),
-        }
-
         for r in rows:
-            dt = datetime.fromtimestamp(r["ts"]).strftime("%m-%d %H:%M:%S")
+            dt = datetime.fromtimestamp(r["ts"]).strftime("%H:%M:%S")
             et = r["event_type"]
-            icon_name, color_key = event_icon_map.get(et, ("mdi.dots-horizontal", "text"))
-
+            icon_name, color_key = log_event_visual(et)
             fg = QColor(t[color_key])
             ev_icon = ic(icon_name, t[color_key])
 
@@ -2554,12 +3461,20 @@ class LogWidget(QFrame):
             p = procs.get(pid) if pid is not None else None
             if p is not None:
                 proc_icon = process_icon(p["name"], p["path"])
+                orig_detail = r["detail"]
+                disp_detail = format_log_detail(orig_detail, p)
+                if (p["alias"] or "").strip():
+                    tooltip = f"{display_proc_name(p['name'])}\n{orig_detail}"
+                else:
+                    tooltip = orig_detail
             else:
                 proc_icon = ic("mdi.dots-horizontal", t["text_muted"])
+                disp_detail = r["detail"]
+                tooltip = r["detail"]
 
-            text = f"[{dt}] {r['detail']}"
+            text = f"[{dt}] {disp_detail}"
             item = QListWidgetItem()
-            item.setToolTip(text)
+            item.setToolTip(tooltip)
             w = LogRowWidget(proc_icon, ev_icon, text, fg)
             item.setSizeHint(w.sizeHint())
             self.list.addItem(item)
@@ -2574,6 +3489,9 @@ class LogWidget(QFrame):
         self.title_lbl.setStyleSheet(
             f"font-weight:bold; font-size:15px; border:none; color:{t['text_strong']};"
         )
+        if hasattr(self, "proc_left_btn"):
+            self.proc_left_btn.update()
+            self.proc_right_btn.update()
         self.list.setStyleSheet(f"""
             QListWidget {{
                 background: transparent;
@@ -2592,6 +3510,7 @@ class LogWidget(QFrame):
         self.refresh_proc_list()
         self._last_sig = None
         self.refresh()
+        QTimer.singleShot(0, self.update_proc_arrow_visibility)
 
 
 class TodoWidget(QFrame):
@@ -2618,7 +3537,10 @@ class TodoWidget(QFrame):
         self.scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
 
         self.scroll_content = QWidget()
-        self.scroll_content.setStyleSheet("background:transparent;")
+        self.scroll_content.setObjectName("todoScrollContent")
+        self.scroll_content.setStyleSheet(
+            "QWidget#todoScrollContent { background: transparent; }"
+        )
         self.scroll_layout = QVBoxLayout(self.scroll_content)
         self.scroll_layout.setContentsMargins(0, 0, 0, 0)
         self.scroll_layout.setSpacing(4)
@@ -2636,7 +3558,10 @@ class TodoWidget(QFrame):
         self.scroll_layout.insertWidget(0, self.unfinished_toggle)
 
         self.unfinished_container = QWidget()
-        self.unfinished_container.setStyleSheet("background:transparent;")
+        self.unfinished_container.setObjectName("todoUnfinishedContainer")
+        self.unfinished_container.setStyleSheet(
+            "QWidget#todoUnfinishedContainer { background: transparent; }"
+        )
         self.unfinished_layout = QVBoxLayout(self.unfinished_container)
         self.unfinished_layout.setContentsMargins(8, 0, 18, 0)
         self.unfinished_layout.setSpacing(6)
@@ -2654,7 +3579,10 @@ class TodoWidget(QFrame):
         self.scroll_layout.insertWidget(2, self.completed_toggle)
 
         self.completed_container = QWidget()
-        self.completed_container.setStyleSheet("background:transparent;")
+        self.completed_container.setObjectName("todoCompletedContainer")
+        self.completed_container.setStyleSheet(
+            "QWidget#todoCompletedContainer { background: transparent; }"
+        )
         self.completed_layout = QVBoxLayout(self.completed_container)
         self.completed_layout.setContentsMargins(8, 0, 18, 0)
         self.completed_layout.setSpacing(6)
@@ -2845,9 +3773,15 @@ class TodoWidget(QFrame):
             f = content.font()
             f.setStrikeOut(True)
             content.setFont(f)
-            content.setStyleSheet(f"color:{t['text_soft']};background:transparent;")
+            content.setObjectName("todoContentLabel")
+            content.setStyleSheet(
+                f"QLabel#todoContentLabel {{ color:{t['text_soft']}; background:transparent; }}"
+            )
         else:
-            content.setStyleSheet(f"color:{t['text']};background:transparent;")
+            content.setObjectName("todoContentLabel")
+            content.setStyleSheet(
+                f"QLabel#todoContentLabel {{ color:{t['text']}; background:transparent; }}"
+            )
         row.addWidget(content, 1)
         w._content_label = content
         w._text_widgets.append(content)
@@ -3144,7 +4078,8 @@ class DiaryWidget(QFrame):
         self.scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self.scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
         self.container = QWidget()
-        self.container.setStyleSheet("background:transparent;")
+        self.container.setObjectName("diaryContainer")
+        self.container.setStyleSheet("QWidget#diaryContainer { background: transparent; }")
         self.vbox = QVBoxLayout(self.container)
         self.vbox.setContentsMargins(12, 12, 12, 12)
         self.vbox.setSpacing(12)
@@ -3207,8 +4142,9 @@ class DiaryWidget(QFrame):
     def build_day(self, d: date):
         t = theme()
         frame = QFrame()
+        frame.setObjectName("diaryDayCard")
         frame.setStyleSheet(
-            f"QFrame{{background: {t['card_bg']}; border: 1px solid {t['panel_border']}; border-radius: 8px;}}"
+            f"QFrame#diaryDayCard{{background: {t['card_bg']}; border: 1px solid {t['panel_border']}; border-radius: 8px;}}"
         )
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(12, 10, 12, 10)
@@ -3249,7 +4185,10 @@ class DiaryWidget(QFrame):
     def make_process_row(self, d: date, proc, dur: float, fg_dur: float = 0.0):
         t = theme()
         box = QWidget()
-        box.setStyleSheet("QWidget{border:none;background:transparent;}")
+        box.setObjectName("diaryProcessRow")
+        box.setStyleSheet(
+            "QWidget#diaryProcessRow { border: none; background: transparent; }"
+        )
         v = QVBoxLayout(box)
         v.setContentsMargins(0, 2, 0, 2)
         v.setSpacing(3)
@@ -3262,8 +4201,17 @@ class DiaryWidget(QFrame):
         icon_lbl.setStyleSheet("border:none;")
         line.addWidget(icon_lbl)
 
-        name_lbl = QLabel(display_proc_name(proc["name"]))
-        name_lbl.setStyleSheet(f"font-weight:bold; border:none; color:{t['text']};")
+        name_lbl = QLabel(proc_display_name(proc))
+        name_lbl.setObjectName("diaryProcName")
+        name_lbl.setStyleSheet(
+            f"QLabel#diaryProcName {{ font-weight:bold; border:none; color:{t['text']}; }}"
+        )
+        try:
+            alias = proc["alias"] or ""
+        except (KeyError, IndexError, TypeError):
+            alias = ""
+        if alias.strip():
+            name_lbl.setToolTip(display_proc_name(proc["name"]))
         line.addWidget(name_lbl)
 
         dur_lbl = QLabel(f"运行时长 {fmt_hms(dur)} ({fmt_hms(fg_dur)})")
@@ -3549,7 +4497,8 @@ class TaskPage(QWidget):
         self.legend_scroll.setStyleSheet("QScrollArea{background:transparent;border:none;}")
 
         self.legend_widget = QWidget()
-        self.legend_widget.setStyleSheet("background:transparent;")
+        self.legend_widget.setObjectName("legendWidget")
+        self.legend_widget.setStyleSheet("QWidget#legendWidget { background: transparent; }")
         self.legend_layout = QHBoxLayout(self.legend_widget)
         self.legend_layout.setContentsMargins(8, 0, 8, 0)
         self.legend_layout.setSpacing(18)
@@ -3591,9 +4540,10 @@ class TaskPage(QWidget):
     def make_card(self, title: str):
         t = theme()
         frame = QFrame()
+        frame.setObjectName("taskCard")
         frame.setMinimumHeight(104)
         frame.setStyleSheet(
-            f"QFrame{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
+            f"QFrame#taskCard{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
         )
         lay = QVBoxLayout(frame)
         lay.setContentsMargins(14, 8, 14, 8)
@@ -4666,7 +5616,7 @@ class TaskPage(QWidget):
         for idx, p in enumerate(data["proc_list"]):
             self.add_legend_item(
                 f"proc_{p['id']}",
-                display_proc_name(p["name"]),
+                proc_display_name(p),
                 colors[idx % len(colors)],
                 p,
             )
@@ -4759,10 +5709,18 @@ class TaskPage(QWidget):
             children.append(icon_lbl)
 
         lbl = QLabel(name)
+        lbl.setObjectName("legendLabel")
+        if proc:
+            try:
+                alias = proc["alias"] or ""
+            except (KeyError, IndexError, TypeError):
+                alias = ""
+            if alias.strip():
+                lbl.setToolTip(display_proc_name(proc["name"]))
         lbl.setStyleSheet(
-            f"font-size:15px;font-weight:600;"
+            f"QLabel#legendLabel {{ font-size:15px; font-weight:600;"
             f"color:{t['text_soft'] if hidden else t['text']};"
-            "border:none;background:transparent;"
+            "border:none; background:transparent; }"
         )
         h.addWidget(lbl)
         children.append(lbl)
@@ -4794,8 +5752,9 @@ class TaskPage(QWidget):
                 (self.card2, self.card2_title, self.card2_val, self.card2_comp),
                 (self.card3, self.card3_title, self.card3_val, self.card3_comp),
         ):
+            frame.setObjectName("taskCard")
             frame.setStyleSheet(
-                f"QFrame{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
+                f"QFrame#taskCard{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
             )
             tl.setStyleSheet(
                 f"color:{t['text_muted']};font-size:13px;border:none;background:transparent;"
@@ -5006,14 +5965,12 @@ class CustomTitleBar(QFrame):
         self.settings_btn = QPushButton(" 设置")
         self.settings_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.settings_btn.setIconSize(QSize(16, 16))
-        self.settings_btn.setToolTip("设置")
         self.settings_btn.clicked.connect(self.mw.open_settings)
         layout.addWidget(self.settings_btn)
 
         self.new_task_btn = QPushButton(" 新建任务")
         self.new_task_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.new_task_btn.setIconSize(QSize(16, 16))
-        self.new_task_btn.setToolTip("新建任务")
         self.new_task_btn.clicked.connect(self.mw.new_task)
         layout.addWidget(self.new_task_btn)
 
@@ -5784,7 +6741,8 @@ class MainWindow(QMainWindow):
         self.close_btn = self.title_bar.close_btn
 
         body = QWidget()
-        body.setStyleSheet("background:transparent;")
+        body.setObjectName("mainBody")
+        body.setStyleSheet("QWidget#mainBody { background: transparent; }")
         body_lay = QVBoxLayout(body)
         body_lay.setContentsMargins(8, 8, 8, 8)
         body_lay.setSpacing(0)
@@ -5794,7 +6752,8 @@ class MainWindow(QMainWindow):
         body_lay.addWidget(self.stack)
 
         self.welcome = QWidget()
-        self.welcome.setStyleSheet("background:transparent;")
+        self.welcome.setObjectName("welcomePage")
+        self.welcome.setStyleSheet("QWidget#welcomePage { background: transparent; }")
         wl = QVBoxLayout(self.welcome)
         wl.addStretch()
         self.welcome_btn = QPushButton(ic("mdi.plus", "#ffffff"), "新建任务")
