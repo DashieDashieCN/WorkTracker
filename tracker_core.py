@@ -11,9 +11,9 @@ from typing import List, Dict, Tuple, Optional
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.4.0"
+APP_VERSION = "1.5.0"
 
-CURRENT_SCHEMA_VERSION = 3
+CURRENT_SCHEMA_VERSION = 4
 
 REQUIRED_TABLES = {
     "settings", "tasks", "processes", "sessions",
@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS processes(
     name TEXT NOT NULL,
     match_type TEXT NOT NULL DEFAULT 'name',
     path TEXT DEFAULT '',
+    alias TEXT DEFAULT '',
     deleted INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS sessions(
@@ -284,6 +285,23 @@ def display_proc_name(name: str) -> str:
     if s.lower().endswith(".exe"):
         s = s[:-4]
     return s
+
+
+def proc_display_name(p_or_name, alias=None) -> str:
+    if isinstance(p_or_name, str):
+        name = p_or_name
+        a = (alias or "").strip()
+    else:
+        try:
+            name = p_or_name["name"] or ""
+        except Exception:
+            name = ""
+        try:
+            a = (p_or_name["alias"] or "").strip()
+        except Exception:
+            a = (alias or "").strip()
+    return a if a else display_proc_name(name)
+
 
 
 def merge_intervals(intervals: List[Tuple[float, float]]) -> List[Tuple[float, float]]:
@@ -638,6 +656,14 @@ class DB:
         self.conn.executescript(SCHEMA_SQL)
         self.conn.commit()
 
+        try:
+            cols = {r[1] for r in self.conn.execute("PRAGMA table_info(processes)").fetchall()}
+            if "alias" not in cols:
+                self.conn.execute("ALTER TABLE processes ADD COLUMN alias TEXT DEFAULT ''")
+                self.conn.commit()
+        except Exception:
+            pass
+
         after = self._existing_tables()
         missing = REQUIRED_TABLES - after
         if missing:
@@ -754,16 +780,23 @@ class DB:
             "SELECT * FROM processes WHERE task_id=? AND deleted=0 ORDER BY id ASC", (task_id,)
         ).fetchall()
 
-    def add_process(self, task_id: int, name: str, match_type: str, path: str = "") -> int:
+    def add_process(self, task_id: int, name: str, match_type: str, path: str = "", alias: str = "") -> int:
         cur = self.conn.execute(
-            "INSERT INTO processes(task_id,name,match_type,path,deleted) VALUES(?,?,?,?,0)",
-            (task_id, name, match_type, path or "")
+            "INSERT INTO processes(task_id,name,match_type,path,alias,deleted) VALUES(?,?,?,?,?,0)",
+            (task_id, name, match_type, path or "", alias or "")
         )
         self.conn.commit()
         return cur.lastrowid
 
     def update_process_deleted(self, process_id: int, deleted: int):
         self.conn.execute("UPDATE processes SET deleted=? WHERE id=?", (deleted, process_id))
+        self.conn.commit()
+
+    def update_process_alias(self, process_id: int, alias: str):
+        self.conn.execute(
+            "UPDATE processes SET alias=? WHERE id=?",
+            (alias or "", process_id)
+        )
         self.conn.commit()
 
     def get_all_active_processes(self):
@@ -954,6 +987,70 @@ class DB:
             ORDER BY ts DESC, id DESC
             LIMIT ?
         """, (task_id, limit)).fetchall()
+
+    def get_logs_today(self, task_id: int, process_id: Optional[int] = None, limit: int = 500):
+        start_ts = day_start_ts(date.today())
+        end_ts = day_end_ts(date.today())
+        sql = """
+            SELECT * FROM system_logs
+            WHERE (task_id=? OR task_id IS NULL)
+              AND ts >= ? AND ts < ?
+        """
+        params = [task_id, start_ts, end_ts]
+        if process_id is not None:
+            sql += " AND process_id=?"
+            params.append(process_id)
+        sql += " ORDER BY ts DESC, id DESC LIMIT ?"
+        params.append(limit)
+        return self.conn.execute(sql, params).fetchall()
+
+    def count_logs(
+            self,
+            task_id: int,
+            process_id: Optional[int] = None,
+            start_ts: Optional[float] = None,
+            end_ts: Optional[float] = None,
+    ) -> int:
+        sql = "SELECT COUNT(*) FROM system_logs WHERE (task_id=? OR task_id IS NULL)"
+        params = [task_id]
+        if process_id is not None:
+            sql += " AND process_id=?"
+            params.append(process_id)
+        if start_ts is not None:
+            sql += " AND ts >= ?"
+            params.append(start_ts)
+        if end_ts is not None:
+            sql += " AND ts < ?"
+            params.append(end_ts)
+        return int(self.conn.execute(sql, params).fetchone()[0])
+
+    def get_logs_page(
+            self,
+            task_id: int,
+            offset: int = 0,
+            limit: int = 100,
+            process_id: Optional[int] = None,
+            start_ts: Optional[float] = None,
+            end_ts: Optional[float] = None,
+    ):
+        sql = """
+              SELECT * \
+              FROM system_logs
+              WHERE (task_id = ? OR task_id IS NULL) \
+              """
+        params = [task_id]
+        if process_id is not None:
+            sql += " AND process_id=?"
+            params.append(process_id)
+        if start_ts is not None:
+            sql += " AND ts >= ?"
+            params.append(start_ts)
+        if end_ts is not None:
+            sql += " AND ts < ?"
+            params.append(end_ts)
+        sql += " ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        return self.conn.execute(sql, params).fetchall()
 
     def cleanup_system_logs(self, cutoff_ts: float):
         self.conn.execute("DELETE FROM system_logs WHERE ts < ?", (cutoff_ts,))
