@@ -21,6 +21,11 @@ REQUIRED_FILES = [
     "gui_app.py",
 ]
 
+def find_venv_python():
+    venv_python = PROJECT_DIR / ".venv" / "Scripts" / "python.exe"
+    if venv_python.exists():
+        return str(venv_python)
+    return sys.executable  # 如果没找到，回退到当前解释器
 
 def read_version() -> str:
     core = PROJECT_DIR / "tracker_core.py"
@@ -47,8 +52,9 @@ def clean_old(clean_build: bool):
 
 
 def check_nuitka():
+    python_exe = find_venv_python()
     r = subprocess.run(
-        [sys.executable, "-m", "nuitka", "--version"],
+        [python_exe, "-m", "nuitka", "--version"],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -121,8 +127,9 @@ def main():
 
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
+    python_exe = find_venv_python()
     cmd = [
-        sys.executable, "-m", "nuitka",
+        python_exe, "-m", "nuitka",
         "--standalone",
         "--windows-console-mode=disable",
         "--enable-plugin=pyside6",
