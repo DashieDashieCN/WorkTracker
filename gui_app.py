@@ -4160,6 +4160,11 @@ class DualProgressBar(QWidget):
         self.setMinimumWidth(40)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
 
+    def set_values(self, total_sec: float, fg_sec: float):
+        self.total_sec = max(0.0, float(total_sec))
+        self.fg_sec = max(0.0, min(float(fg_sec), self.total_sec))
+        self.update()
+
     def paintEvent(self, event):
         t = theme()
         p = QPainter(self)
@@ -4665,21 +4670,22 @@ class DiaryWidget(QFrame):
 
     def refresh_today(self):
         today = date.today()
-        old = self.day_widgets.get(today)
-        if old is None:
+        frame = self.day_widgets.get(today)
+        if frame is None:
+            frame = self.build_day(today)
+            self.day_widgets[today] = frame
+            self.vbox.insertWidget(0, frame)
+            if today in self.loaded_dates:
+                self.loaded_dates.remove(today)
+            self.loaded_dates.insert(0, today)
+            if self.next_date >= today:
+                self.next_date = today - timedelta(days=1)
             return
-        idx = self.vbox.indexOf(old)
-        if idx < 0:
-            return
-        new = self.build_day(today)
-        self.vbox.insertWidget(idx, new)
-        self.day_widgets[today] = new
-        old.deleteLater()
+
         try:
-            self.vbox.activate()
-            self.container.updateGeometry()
-        except Exception:
-            pass
+            self._update_day_rows(frame, today)
+        except RuntimeError:
+            return
 
     def build_day(self, d: date):
         t = theme()
@@ -4699,6 +4705,26 @@ class DiaryWidget(QFrame):
         )
         lay.addWidget(title)
 
+        rows_box = QVBoxLayout()
+        rows_box.setContentsMargins(0, 0, 0, 0)
+        rows_box.setSpacing(6)
+        lay.addLayout(rows_box)
+
+        empty_lbl = QLabel("当日无追踪进程运行记录")
+        empty_lbl.setObjectName("diaryEmptyLabel")
+        empty_lbl.setStyleSheet(f"color:{t['text_muted']}; border:none;")
+        empty_lbl.setVisible(False)
+        lay.addWidget(empty_lbl)
+
+        frame._day_layout = lay
+        frame._rows_layout = rows_box
+        frame._empty_lbl = empty_lbl
+        frame._rows = {}
+
+        self._populate_day(frame, d)
+        return frame
+
+    def _populate_day(self, frame, d: date):
         start = day_start_ts(d)
         end = min(day_end_ts(d), now_ts()) if d == date.today() else day_end_ts(d)
         _, per, _, fg_per = self.db.stats_for_range(self.task_id, start, end)
@@ -4715,16 +4741,45 @@ class DiaryWidget(QFrame):
             if not p:
                 continue
             shown += 1
+            row = self.make_process_row(d, p, dur, fg_per.get(pid, 0.0))
+            frame._rows_layout.addWidget(row)
+            frame._rows[pid] = row
+
+        frame._empty_lbl.setVisible(shown == 0)
+
+    def _update_day_rows(self, frame, d: date):
+        start = day_start_ts(d)
+        end = min(day_end_ts(d), now_ts()) if d == date.today() else day_end_ts(d)
+        _, per, _, fg_per = self.db.stats_for_range(self.task_id, start, end)
+        proc_map = {
+            p["id"]: p
+            for p in self.db.get_processes(self.task_id, include_deleted=False)
+        }
+
+        active_pids = set()
+        for pid, dur in sorted(per.items(), key=lambda x: -x[1]):
+            if dur <= 0.5:
+                continue
+            p = proc_map.get(pid)
+            if not p:
+                continue
+            active_pids.add(pid)
             fg_dur = fg_per.get(pid, 0.0)
-            lay.addWidget(self.make_process_row(d, p, dur, fg_dur))
+            row = frame._rows.get(pid)
+            if row is None:
+                row = self.make_process_row(d, p, dur, fg_dur)
+                frame._rows_layout.addWidget(row)
+                frame._rows[pid] = row
+            else:
+                self._update_process_row(row, d, p, dur, fg_dur)
 
-        if shown == 0:
-            lbl = QLabel("当日无追踪进程运行记录")
-            lbl.setObjectName("diaryEmptyLabel")
-            lbl.setStyleSheet(f"color:{t['text_muted']}; border:none;")
-            lay.addWidget(lbl)
+        for pid in list(frame._rows.keys()):
+            if pid not in active_pids:
+                w = frame._rows.pop(pid)
+                frame._rows_layout.removeWidget(w)
+                w.deleteLater()
 
-        return frame
+        frame._empty_lbl.setVisible(len(active_pids) == 0)
 
     def make_process_row(self, d: date, proc, dur: float, fg_dur: float = 0.0):
         t = theme()
@@ -4812,11 +4867,49 @@ class DiaryWidget(QFrame):
         bar = DualProgressBar(dur, fg_dur)
         v.addWidget(bar)
 
+        box._proc_id = proc["id"]
+        box._name_lbl = name_lbl
+        box._dur_lbl = dur_lbl
+        box._bar = bar
+        box._line_layout = line
+        box._md_box = None
+
         if content and content.strip():
             preview = CollapsibleMarkdownPreview(content, parent=box)
             v.addWidget(preview)
+            box._md_box = preview
 
         return box
+
+    def _update_process_row(self, box, d: date, proc, dur: float, fg_dur: float):
+        try:
+            box._dur_lbl.setText(f"运行时长 {fmt_hms(dur)} ({fmt_hms(fg_dur)})")
+            box._bar.set_values(dur, fg_dur)
+        except RuntimeError:
+            return
+
+        # 只有在记录存在状态发生变化时，才重建右侧按钮区域；
+        # 若只是时长变化，不动按钮，避免闪烁。
+        ds = d.strftime("%Y-%m-%d")
+        content = self.db.get_diary(self.task_id, proc["id"], ds)
+        has_content = bool(content and content.strip())
+        prev_has_content = getattr(box, "_has_content", None)
+        if prev_has_content is not None and prev_has_content == has_content:
+            return
+        box._has_content = has_content
+
+        frame = box.parentWidget()
+        if frame is None or not hasattr(frame, "_rows_layout"):
+            return
+        layout = frame._rows_layout
+        idx = layout.indexOf(box)
+        if idx < 0:
+            return
+        new_row = self.make_process_row(d, proc, dur, fg_dur)
+        layout.insertWidget(idx, new_row)
+        layout.removeWidget(box)
+        box.deleteLater()
+        frame._rows[proc["id"]] = new_row
 
     def view_record(self, content, title):
         dlg = ViewRecordDialog(title, content, self)
