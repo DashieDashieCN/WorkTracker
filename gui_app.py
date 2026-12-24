@@ -173,9 +173,9 @@ THEME_DARK = {
     "chart_grid": "#334155",
     "chart_axis": "#94a3b8",
     "chart_colors": [
-        "#f87171", "#4ade80", "#60a5fa", "#fbbf24", "#c084fc",
-        "#22d3ee", "#a78bfa", "#fb7185", "#94a3b8", "#34d399",
-        "#f59e0b", "#818cf8"
+        "#e03131", "#2f9e44", "#1971c2", "#d9480f", "#9c36b5",
+        "#0c8599", "#6741d9", "#c2255c", "#868e96", "#099268",
+        "#a96000", "#3b5bdb"
     ],
     "chart_total": "#60a5fa",
     "chart_avg": "#f59e0b",
@@ -378,44 +378,21 @@ def ensure_check_hover_icon() -> str:
     _check_hover_icon_paths[mode] = p.replace("\\", "/")
     return _check_hover_icon_paths[mode]
 
-def apply_app_style(app):
+def theme_qss() -> str:
+    t = theme()
+
     spin_up_light, spin_down_light, spin_up_dark, spin_down_dark = ensure_spin_icons()
     spin_up_icon = spin_up_dark if _current_theme == "dark" else spin_up_light
     spin_down_icon = spin_down_dark if _current_theme == "dark" else spin_down_light
 
     combo_arrow_light, combo_arrow_dark = ensure_combo_arrows()
     combo_arrow_icon = combo_arrow_dark if _current_theme == "dark" else combo_arrow_light
+
     check_icon = ensure_check_icon()
     check_hover_icon = ensure_check_hover_icon()
-    t = theme()
-    pal = app.palette()
-    pal.setColor(QPalette.ColorRole.Window, QColor(t["bg"]))
-    pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
-    pal.setColor(QPalette.ColorRole.Base, QColor(t["input_bg"]))
-    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["panel"]))
-    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(t["card_bg"]))
-    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(t["text"]))
-    pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
-    pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
-    pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
-    pal.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
-    pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
-    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-    pal.setColor(QPalette.ColorRole.Light, QColor(t["border"]))
-    pal.setColor(QPalette.ColorRole.Midlight, QColor(t["panel_border"]))
-    pal.setColor(QPalette.ColorRole.Mid, QColor(t["panel_border"]))
-    pal.setColor(QPalette.ColorRole.Dark, QColor(t["panel_border"]))
-    pal.setColor(QPalette.ColorRole.Shadow, QColor("#000000"))
-    pal.setColor(QPalette.ColorRole.Link, QColor(t["link"]))
-    pal.setColor(QPalette.ColorRole.LinkVisited, QColor(t["link"]))
-    app.setPalette(pal)
-    app.setStyleSheet(f"""
-        QWidget {{
-            font-family: "Microsoft YaHei";
-            font-size: 13px;
-            color: {t['text']};
-        }}
-                QMainWindow, QDialog, QMessageBox {{
+
+    return f"""
+        QMainWindow, QDialog, QMessageBox {{
             background: {t['bg']};
         }}
         QMessageBox {{
@@ -782,7 +759,35 @@ def apply_app_style(app):
             background-color: transparent;
             color: {t['text']};
         }}
-    """)
+    """
+
+def apply_app_style(app):
+    t = theme()
+    pal = app.palette()
+    pal.setColor(QPalette.ColorRole.Window, QColor(t["bg"]))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Base, QColor(t["input_bg"]))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["panel"]))
+    pal.setColor(QPalette.ColorRole.ToolTipBase, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.ToolTipText, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.BrightText, QColor("#ffffff"))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    pal.setColor(QPalette.ColorRole.Light, QColor(t["border"]))
+    pal.setColor(QPalette.ColorRole.Midlight, QColor(t["panel_border"]))
+    pal.setColor(QPalette.ColorRole.Mid, QColor(t["panel_border"]))
+    pal.setColor(QPalette.ColorRole.Dark, QColor(t["panel_border"]))
+    pal.setColor(QPalette.ColorRole.Shadow, QColor("#000000"))
+    pal.setColor(QPalette.ColorRole.Link, QColor(t["link"]))
+    pal.setColor(QPalette.ColorRole.LinkVisited, QColor(t["link"]))
+    pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(t["text_soft"]))
+    app.setPalette(pal)
+    font = QFont("Microsoft YaHei")
+    font.setPixelSize(13)
+    app.setFont(font)
 
 ICON_ALIASES = {
     "mdi.check-bold": ["mdi.check-bold", "mdi.check", "mdi.checkbox-marked"],
@@ -1653,6 +1658,8 @@ class ProcessSelectDialog(QDialog):
         self.search.textChanged.connect(self.filter_list)
         self.table.itemSelectionChanged.connect(self.on_select)
 
+        self.setStyleSheet(theme_qss())
+
     def choose_file(self):
         start_dir = os.path.join(os.path.expanduser("~"), "Desktop")
         if not os.path.isdir(start_dir):
@@ -1887,6 +1894,8 @@ class TaskDialog(QDialog):
                 })
         self.refresh_list()
 
+        self.setStyleSheet(theme_qss())
+
     def refresh_list(self):
         self.listw.clear()
         for i, p in enumerate(self.processes):
@@ -2028,6 +2037,8 @@ class MarkdownEditorDialog(QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
+        self.setStyleSheet(theme_qss())
+
     def text(self) -> str:
         return self.editor.toPlainText()
 
@@ -2048,6 +2059,8 @@ class ViewRecordDialog(QDialog):
         localize_dialog_buttons(btns)
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
+
+        self.setStyleSheet(theme_qss())
 
 
 class SettingsDialog(QDialog):
@@ -2229,6 +2242,8 @@ class SettingsDialog(QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
+        self.setStyleSheet(theme_qss())
+
     def browse_db_dir(self):
         start = self.db_dir_edit.text().strip() or os.path.dirname(os.path.abspath(self.db.path))
         d = QFileDialog.getExistingDirectory(self, "选择数据存放路径", start)
@@ -2401,41 +2416,122 @@ class TodoRowWidget(QWidget):
         self._content_label = None
         self._last_multi = None
 
+    def apply_theme_sync(self):
+        t = theme()
+
+        # 内容文字
+        content = getattr(self, "_content_label", None)
+        if content is not None:
+            try:
+                done = content.font().strikeOut()
+                color = t["text_soft"] if done else t["text"]
+                content.setStyleSheet(
+                    f"QLabel#todoContentLabel {{ color:{color}; background:transparent; }}"
+                )
+            except RuntimeError:
+                pass
+
+        # 日期
+        date_lbl = getattr(self, "_date_lbl", None)
+        if date_lbl is not None:
+            try:
+                date_lbl.setStyleSheet(
+                    f"QLabel#todoDateLabel {{ color:{t['text_soft']}; background:transparent; }}"
+                )
+            except RuntimeError:
+                pass
+
+        # 完成耗时
+        dur_lbl = getattr(self, "_dur_lbl", None)
+        if dur_lbl is not None:
+            try:
+                dur_lbl.setStyleSheet(
+                    f"QLabel#todoDurLabel {{ color:{t['text_muted']}; background:transparent; }}"
+                )
+            except RuntimeError:
+                pass
+
+        # 自定义勾选框
+        cb = getattr(self, "_check_btn", None)
+        if cb is not None:
+            try:
+                if hasattr(cb, "apply_style"):
+                    cb.apply_style()
+            except RuntimeError:
+                pass
+
+        # 星标按钮：图标颜色固定，只更新 hover 背景
+        star = getattr(self, "_star_widget", None)
+        if star is not None and isinstance(star, QPushButton):
+            try:
+                star.setStyleSheet(f"""
+                    QPushButton{{border:none;background:transparent;padding:0;}}
+                    QPushButton:hover{{background:{t['accent_light']};border-radius:8px;}}
+                """)
+            except RuntimeError:
+                pass
+
+        # 删除按钮
+        del_btn = getattr(self, "_del_btn", None)
+        if del_btn is not None:
+            try:
+                del_btn.setIcon(ic("mdi.delete", t["danger"]))
+                del_btn.setStyleSheet(f"""
+                    QPushButton{{border:none;background:transparent;padding:0;}}
+                    QPushButton:hover{{background:{t['danger_bg']};border-radius:8px;}}
+                """)
+            except RuntimeError:
+                pass
+
     def finalize(self):
-        QTimer.singleShot(0, self.adjust_alignment)
+        QTimer.singleShot(0, self._safe_adjust_alignment)
+
+    def _safe_adjust_alignment(self):
+        try:
+            from shiboken6 import isValid
+            if not isValid(self):
+                return
+            if self._content_label is None or not isValid(self._content_label):
+                return
+        except Exception:
+            return
+        self.adjust_alignment()
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
         self.adjust_alignment()
 
     def adjust_alignment(self):
-        if self._content_label is None:
-            return
-        fm = self._content_label.fontMetrics()
-        single_h = fm.height()
-        w = self._content_label.width()
-        need_h = self._content_label.heightForWidth(w) if w > 0 else single_h
-        is_multi = (
-            self._content_label.height() > single_h + 6
-            or need_h > single_h + 6
-        )
+        try:
+            if self._content_label is None:
+                return
+            fm = self._content_label.fontMetrics()
+            single_h = fm.height()
+            w = self._content_label.width()
+            need_h = self._content_label.heightForWidth(w) if w > 0 else single_h
+            is_multi = (
+                self._content_label.height() > single_h + 6
+                or need_h > single_h + 6
+            )
 
-        if is_multi == self._last_multi:
-            return
-        self._last_multi = is_multi
+            if is_multi == self._last_multi:
+                return
+            self._last_multi = is_multi
 
-        size = self.CONTROL_SIZE
-        if is_multi:
-            for wgt in self._controls:
-                self.row.setAlignment(wgt, Qt.AlignmentFlag.AlignTop)
-            offset = max(0, (size - single_h) // 2)
-            for wgt in self._text_widgets:
-                wgt.setContentsMargins(0, offset, 0, 0)
-        else:
-            for wgt in self._controls:
-                self.row.setAlignment(wgt, Qt.AlignmentFlag.AlignVCenter)
-            for wgt in self._text_widgets:
-                wgt.setContentsMargins(0, 0, 0, 0)
+            size = self.CONTROL_SIZE
+            if is_multi:
+                for wgt in self._controls:
+                    self.row.setAlignment(wgt, Qt.AlignmentFlag.AlignTop)
+                offset = max(0, (size - single_h) // 2)
+                for wgt in self._text_widgets:
+                    wgt.setContentsMargins(0, offset, 0, 0)
+            else:
+                for wgt in self._controls:
+                    self.row.setAlignment(wgt, Qt.AlignmentFlag.AlignVCenter)
+                for wgt in self._text_widgets:
+                    wgt.setContentsMargins(0, 0, 0, 0)
+        except RuntimeError:
+            return
 
 
 class TodoCheckButton(QPushButton):
@@ -2513,37 +2609,61 @@ def log_event_visual(event_type: str):
 
 
 class LogRowWidget(QWidget):
-    def __init__(self, proc_icon: QIcon, ev_icon: QIcon, text: str, color: QColor, parent=None):
+    def __init__(self, proc_icon: QIcon, ev_icon: QIcon, text: str,
+                 color: QColor, event_type: str = "", parent=None):
         super().__init__(parent)
         self.setObjectName("logRowWidget")
         self.setStyleSheet("QWidget#logRowWidget { background: transparent; }")
         self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
 
+        self._proc_icon = proc_icon
+        self._event_type = event_type
+        self._text = text
+
         lay = QHBoxLayout(self)
         lay.setContentsMargins(4, 3, 4, 3)
         lay.setSpacing(5)
 
-        proc_lbl = QLabel()
-        proc_lbl.setFixedSize(18, 18)
-        proc_lbl.setPixmap(proc_icon.pixmap(18, 18))
-        proc_lbl.setStyleSheet("border: none; background: transparent;")
-        proc_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(proc_lbl)
+        self._proc_lbl = QLabel()
+        self._proc_lbl.setFixedSize(18, 18)
+        self._proc_lbl.setPixmap(proc_icon.pixmap(18, 18))
+        self._proc_lbl.setStyleSheet("border: none; background: transparent;")
+        self._proc_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._proc_lbl)
 
-        ev_lbl = QLabel()
-        ev_lbl.setFixedSize(16, 16)
-        ev_lbl.setPixmap(ev_icon.pixmap(16, 16))
-        ev_lbl.setStyleSheet("border: none; background: transparent;")
-        ev_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(ev_lbl)
+        self._ev_lbl = QLabel()
+        self._ev_lbl.setFixedSize(16, 16)
+        self._ev_lbl.setPixmap(ev_icon.pixmap(16, 16))
+        self._ev_lbl.setStyleSheet("border: none; background: transparent;")
+        self._ev_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._ev_lbl)
 
-        text_lbl = QLabel(text)
-        text_lbl.setStyleSheet(
+        self._text_lbl = QLabel(text)
+        self._text_lbl.setStyleSheet(
             f"border: none; background: transparent; "
             f"color: {color.name()}; font-size: 13px;"
         )
-        text_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        lay.addWidget(text_lbl, 1)
+        self._text_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        lay.addWidget(self._text_lbl, 1)
+
+    def apply_theme(self):
+        t = theme()
+        try:
+            if self._event_type:
+                icon_name, color_key = log_event_visual(self._event_type)
+                fg = QColor(t[color_key])
+                ev_icon = ic(icon_name, t[color_key])
+                self._ev_lbl.setPixmap(ev_icon.pixmap(16, 16))
+            else:
+                fg = QColor(t["text"])
+
+            self._proc_lbl.setPixmap(self._proc_icon.pixmap(18, 18))
+            self._text_lbl.setStyleSheet(
+                f"border: none; background: transparent; "
+                f"color: {fg.name()}; font-size: 13px;"
+            )
+        except RuntimeError:
+            return
 
 
 def format_log_detail(detail: str, p) -> str:
@@ -2807,6 +2927,8 @@ class AllLogsDialog(QDialog):
 
         self.on_date_mode_changed()
 
+        self.setStyleSheet(theme_qss())
+
     def style_date_edit(self, date_edit: QDateEdit):
         cal = date_edit.calendarWidget()
         if cal is None:
@@ -3030,7 +3152,7 @@ class AllLogsDialog(QDialog):
                 text = f"[{dt}] {disp_detail}"
                 item = QListWidgetItem()
                 item.setToolTip(tooltip)
-                w = LogRowWidget(proc_icon, ev_icon, text, fg)
+                w = LogRowWidget(proc_icon, ev_icon, text, fg, event_type=et)
                 item.setSizeHint(w.sizeHint())
                 self.list.addItem(item)
                 self.list.setItemWidget(item, w)
@@ -3270,6 +3392,24 @@ class LogWidget(QFrame):
         self.refresh()
         QTimer.singleShot(0, self.reposition_proc_arrows)
 
+    def apply_theme_sync(self):
+        t = theme()
+        self.setStyleSheet(
+            f"QFrame#panel {{ background: {t['panel']}; border: 1px solid {t['panel_border']}; border-radius: 8px; }}"
+        )
+        self.title_lbl.setStyleSheet(
+            f"font-weight:bold; font-size:15px; border:none; color:{t['text_strong']};"
+        )
+        self.list.setStyleSheet(f"""
+            QListWidget {{ background: transparent; border: none; color: {t['text']}; outline: none; }}
+            QListWidget::item {{ padding: 0; }}
+            QListWidget::item:hover {{ background: {t['tab_hover']}; }}
+        """)
+        for chip in self.proc_widget.findChildren(ProcFilterChip):
+            chip.apply_theme()
+        for row in self.list.findChildren(LogRowWidget):
+            row.apply_theme()
+
     def reposition_proc_arrows(self):
         if not hasattr(self, "proc_bar"):
             return
@@ -3485,7 +3625,7 @@ class LogWidget(QFrame):
             text = f"[{dt}] {disp_detail}"
             item = QListWidgetItem()
             item.setToolTip(tooltip)
-            w = LogRowWidget(proc_icon, ev_icon, text, fg)
+            w = LogRowWidget(proc_icon, ev_icon, text, fg, event_type=et)
             item.setSizeHint(w.sizeHint())
             self.list.addItem(item)
             self.list.setItemWidget(item, w)
@@ -3669,6 +3809,30 @@ class TodoWidget(QFrame):
         self.update_submit_state()
         self.refresh()
 
+    def apply_theme_sync(self):
+        t = theme()
+        self.setStyleSheet(
+            f"QFrame#panel {{ background: {t['panel']}; border: 1px solid {t['panel_border']}; border-radius: 8px; }}"
+        )
+        self.unfinished_toggle.setStyleSheet(
+            f"QToolButton{{border:none;font-weight:bold;font-size:15px;color:{t['text']};}}"
+        )
+        self.completed_toggle.setStyleSheet(
+            f"QToolButton{{border:none;font-weight:bold;font-size:15px;color:{t['text']};}}"
+        )
+        self.submit_btn.setStyleSheet(f"""
+            QPushButton {{ background: {t['accent']}; color: #ffffff; border: none; border-radius: 6px; padding: 5px 12px; font-weight: bold; outline: none; }}
+            QPushButton:hover {{ background: {t['accent_hover']}; }}
+            QPushButton:disabled {{ background: {t['panel_border']}; color: {t['text_soft']}; }}
+        """)
+        self.submit_imp_btn.setStyleSheet(f"""
+            QPushButton {{ background: {t['imp_btn_bg']}; color: {t['imp_btn_text']}; border: none; border-radius: 6px; padding: 5px 12px; font-weight: bold; outline: none; }}
+            QPushButton:hover {{ background: {t['imp_btn_hover']}; }}
+            QPushButton:disabled {{ background: {t['panel_border']}; color: {t['text_soft']}; }}
+        """)
+        for row in self.scroll_content.findChildren(TodoRowWidget):
+            row.apply_theme_sync()
+
     def update_submit_state(self):
         ok = bool(self.input.text().strip())
         self.submit_btn.setEnabled(ok)
@@ -3782,12 +3946,18 @@ class TodoWidget(QFrame):
         )
         row.addWidget(cb)
         w._controls.append(cb)
+        w._check_btn = cb
 
-        star = self.make_star_widget(bool(todo["important"]), done, todo["id"])
+        important = bool(todo["important"])
+        star = self.make_star_widget(important, done, todo["id"])
         row.addWidget(star)
         w._controls.append(star)
+        w._star_widget = star
+        w._star_important = important
+        w._star_done = done
 
         content = QLabel(make_wrap_text(todo["content"]))
+        content.setObjectName("todoContentLabel")
         content.setWordWrap(True)
         content.setMinimumWidth(0)
         content.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
@@ -3796,12 +3966,10 @@ class TodoWidget(QFrame):
             f = content.font()
             f.setStrikeOut(True)
             content.setFont(f)
-            content.setObjectName("todoContentLabel")
             content.setStyleSheet(
                 f"QLabel#todoContentLabel {{ color:{t['text_soft']}; background:transparent; }}"
             )
         else:
-            content.setObjectName("todoContentLabel")
             content.setStyleSheet(
                 f"QLabel#todoContentLabel {{ color:{t['text']}; background:transparent; }}"
             )
@@ -3809,36 +3977,58 @@ class TodoWidget(QFrame):
         w._content_label = content
         w._text_widgets.append(content)
 
+        w._dur_lbl = None
+        w._date_lbl = None
+        w._meta_box = None
+
         if done:
             ct = todo["completed_at"] or todo["created_at"]
             dur = fmt_dhms(ct - todo["created_at"])
 
             meta_box = QWidget()
-            meta_box.setStyleSheet("background:transparent;")
+            meta_box.setObjectName("todoMetaBox")
+            meta_box.setStyleSheet(
+                "QWidget#todoMetaBox { background: transparent; border: none; }"
+            )
             meta_lay = QVBoxLayout(meta_box)
             meta_lay.setContentsMargins(0, 0, 0, 0)
             meta_lay.setSpacing(2)
 
             dur_lbl = QLabel(f"[{dur}]")
-            dur_lbl.setStyleSheet(f"color:{t['text_muted']};background:transparent;")
+            dur_lbl.setObjectName("todoDurLabel")
+            dur_lbl.setStyleSheet(
+                f"QLabel#todoDurLabel {{ color:{t['text_muted']}; background:transparent; }}"
+            )
             dur_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             meta_lay.addWidget(dur_lbl)
 
             date_lbl = QLabel(f"{fmt_date(todo['created_at'])} - {fmt_date(ct)}")
-            date_lbl.setStyleSheet(f"color:{t['text_soft']};background:transparent;")
+            date_lbl.setObjectName("todoDateLabel")
+            date_lbl.setStyleSheet(
+                f"QLabel#todoDateLabel {{ color:{t['text_soft']}; background:transparent; }}"
+            )
             date_lbl.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
             meta_lay.addWidget(date_lbl)
 
             meta_box.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
             row.addWidget(meta_box, 0, Qt.AlignmentFlag.AlignVCenter)
             w._text_widgets.append(meta_box)
+
+            w._meta_box = meta_box
+            w._dur_lbl = dur_lbl
+            w._date_lbl = date_lbl
         else:
             date_lbl = QLabel(fmt_date(todo["created_at"]))
-            date_lbl.setStyleSheet(f"color:{t['text_soft']};background:transparent;")
+            date_lbl.setObjectName("todoDateLabel")
+            date_lbl.setStyleSheet(
+                f"QLabel#todoDateLabel {{ color:{t['text_soft']}; background:transparent; }}"
+            )
             date_lbl.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Preferred)
             date_lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
             row.addWidget(date_lbl)
             w._text_widgets.append(date_lbl)
+
+            w._date_lbl = date_lbl
 
         del_btn = QPushButton()
         del_btn.setIcon(ic("mdi.delete", t["danger"]))
@@ -3856,6 +4046,7 @@ class TodoWidget(QFrame):
         )
         row.addWidget(del_btn)
         w._controls.append(del_btn)
+        w._del_btn = del_btn
 
         w.finalize()
         return w
@@ -4177,6 +4368,13 @@ class CollapsibleMarkdownPreview(QWidget):
 
         self.setMinimumHeight(40)
 
+    def apply_theme_sync(self):
+        t = theme()
+        self.browser.setStyleSheet(
+            f"QTextBrowser#collapsibleMdBrowser{{background:transparent;border:none;color:{t['text']};}}"
+        )
+        self.overlay.update()
+
     def _forward_wheel_to_outer(self, event) -> bool:
         p = self.parentWidget()
         while p is not None:
@@ -4362,6 +4560,79 @@ class DiaryWidget(QFrame):
         self.scroll.verticalScrollBar().valueChanged.connect(self.on_scroll)
         self.load_more()
 
+    def apply_theme_sync(self):
+        t = theme()
+        self.setStyleSheet(f"""
+            QFrame#panel {{ background: {t['panel']}; border: 1px solid {t['panel_border']}; border-radius: 8px; }}
+            QTextBrowser {{ background: transparent; border: none; color: {t['text']}; }}
+        """)
+
+        for card in self.day_widgets.values():
+            try:
+                card.setStyleSheet(
+                    f"QFrame#diaryDayCard{{background: {t['card_bg']}; border: 1px solid {t['panel_border']}; border-radius: 8px;}}"
+                )
+            except RuntimeError:
+                continue
+
+        for lbl in self.container.findChildren(QLabel, "diaryDayTitle"):
+            try:
+                lbl.setStyleSheet(
+                    f"font-weight:bold; font-size:15px; color:{t['text_strong']}; border:none;"
+                )
+            except RuntimeError:
+                pass
+
+        for lbl in self.container.findChildren(QLabel, "diaryEmptyLabel"):
+            try:
+                lbl.setStyleSheet(f"color:{t['text_muted']}; border:none;")
+            except RuntimeError:
+                pass
+
+        for lbl in self.container.findChildren(QLabel, "diaryProcName"):
+            try:
+                lbl.setStyleSheet(f"font-weight:bold; border:none; color:{t['text']};")
+            except RuntimeError:
+                pass
+
+        for lbl in self.container.findChildren(QLabel, "diaryProcDuration"):
+            try:
+                lbl.setStyleSheet(f"color:{t['success']}; border:none;")
+            except RuntimeError:
+                pass
+
+        for lbl in self.container.findChildren(QLabel, "diaryTipLabel"):
+            try:
+                lbl.setStyleSheet(f"border:none; color:{t['text_muted']};")
+            except RuntimeError:
+                pass
+
+        for alert in self.container.findChildren(QLabel, "diaryAlertLabel"):
+            try:
+                alert.setPixmap(ic("mdi.alert-circle", t["danger"]).pixmap(18, 18))
+            except RuntimeError:
+                pass
+
+        for btn in self.container.findChildren(LinkTextButton):
+            try:
+                btn.apply_style()
+            except Exception:
+                pass
+
+        for md in self.container.findChildren(CollapsibleMarkdownPreview):
+            try:
+                md.apply_theme_sync()
+            except Exception:
+                pass
+
+        for bar in self.container.findChildren(DualProgressBar):
+            try:
+                bar.update()
+            except RuntimeError:
+                pass
+
+        self.container.update()
+
     def on_scroll(self, value):
         sb = self.scroll.verticalScrollBar()
         if value >= sb.maximum() - 20:
@@ -4422,6 +4693,7 @@ class DiaryWidget(QFrame):
         lay.setSpacing(6)
 
         title = QLabel(d.strftime("%Y年%m月%d日"))
+        title.setObjectName("diaryDayTitle")
         title.setStyleSheet(
             f"font-weight:bold; font-size:15px; color:{t['text_strong']}; border:none;"
         )
@@ -4448,6 +4720,7 @@ class DiaryWidget(QFrame):
 
         if shown == 0:
             lbl = QLabel("当日无追踪进程运行记录")
+            lbl.setObjectName("diaryEmptyLabel")
             lbl.setStyleSheet(f"color:{t['text_muted']}; border:none;")
             lay.addWidget(lbl)
 
@@ -4486,6 +4759,7 @@ class DiaryWidget(QFrame):
         line.addWidget(name_lbl)
 
         dur_lbl = QLabel(f"运行时长 {fmt_hms(dur)} ({fmt_hms(fg_dur)})")
+        dur_lbl.setObjectName("diaryProcDuration")
         dur_lbl.setStyleSheet(f"color:{t['success']}; border:none;")
         line.addWidget(dur_lbl)
 
@@ -4494,11 +4768,13 @@ class DiaryWidget(QFrame):
 
         if content is None or content.strip() == "":
             alert = QLabel()
+            alert.setObjectName("diaryAlertLabel")
             alert.setPixmap(ic("mdi.alert-circle", t["danger"]).pixmap(18, 18))
             alert.setStyleSheet("border:none;")
             line.addWidget(alert)
 
             tip = QLabel("尚未记录，立即")
+            tip.setObjectName("diaryTipLabel")
             tip.setStyleSheet(f"border:none; color:{t['text_muted']};")
             line.addWidget(tip)
 
@@ -5669,7 +5945,8 @@ class TaskPage(QWidget):
             ha="center", va="bottom",
             fontsize=10, fontweight="bold",
             color="white",
-            zorder=20,
+            zorder=60,
+            clip_on=False,
             visible=False,
             bbox=dict(boxstyle="round,pad=0.25", fc="#000", ec="white", lw=0.8),
         )
@@ -5724,10 +6001,10 @@ class TaskPage(QWidget):
         cx = x0 + w / 2
         ylim = ax.get_ylim()
         span = ylim[1] - ylim[0]
-        y = y0 + h + span * 0.02
+        y = y0 + h + span * 0.045
         va = "bottom"
-        if y > ylim[1] - span * 0.06:
-            y = y0 + h - span * 0.02
+        if y > ylim[1] - span * 0.08:
+            y = y0 + h - span * 0.025
             va = "top"
 
         v = rec["value"]
@@ -5739,14 +6016,25 @@ class TaskPage(QWidget):
         else:
             label = f"{txt_val}h"
 
+        if theme_name() == "dark":
+            fc = darken_color(rec["color"], 0.35)
+            ec = lighten_color(rec["color"], 0.25)
+        else:
+            fc = rec["color"]
+            ec = "white"
+
         self._hover_text.set_text(label)
         self._hover_text.set_position((cx, y))
         self._hover_text.set_va(va)
+        self._hover_text.set_color("white")
+        self._hover_text.set_zorder(60)
         self._hover_text.set_visible(True)
+
         bbox = self._hover_text.get_bbox_patch()
         if bbox is not None:
-            bbox.set_facecolor(rec["color"])
-            bbox.set_edgecolor("white")
+            bbox.set_facecolor(fc)
+            bbox.set_edgecolor(ec)
+            bbox.set_alpha(1.0)
 
     def _hide_hover_text(self):
         if self._hover_text is not None:
@@ -6026,37 +6314,14 @@ class TaskPage(QWidget):
         self.draw_chart()
 
     def apply_theme(self):
-        t = theme()
-        for frame, tl, vl, cl in (
-                (self.card1, self.card1_title, self.card1_val, self.card1_comp),
-                (self.card2, self.card2_title, self.card2_val, self.card2_comp),
-                (self.card3, self.card3_title, self.card3_val, self.card3_comp),
-        ):
-            frame.setObjectName("taskCard")
-            frame.setStyleSheet(
-                f"QFrame#taskCard{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
-            )
-            tl.setStyleSheet(
-                f"color:{t['text_muted']};font-size:13px;border:none;background:transparent;"
-            )
-            vl.setStyleSheet(
-                f"color:{t['text_strong']};font-weight:900;font-size:26px;border:none;background:transparent;"
-            )
-            cl.setStyleSheet(
-                f"font-size:13px; font-weight:bold; color:{t['text_muted']}; "
-                f"border:none; background:transparent;"
-            )
+        self.apply_theme_sync()
+        QTimer.singleShot(0, self._deferred_theme_heavy)
 
-        self.update_chart_mode_styles()
-        self.update_dot_styles()
-        self.update_lock_btn()
-        self.refresh_top()
-
-        self.rebuild_legend()
-        self.draw_chart()
-        self.log.apply_theme()
-        self.todo.apply_theme()
-        self.diary.apply_theme()
+    def _deferred_theme_heavy(self):
+        try:
+            self.apply_theme_heavy()
+        except RuntimeError:
+            return
 
     def reload_settings(self):
         self._setup_card_timer()
@@ -6230,6 +6495,64 @@ class TaskPage(QWidget):
         self.refresh_top(force=True)
         self.update_chart()
         self.update_legend_styles()
+        self.draw_chart()
+
+    def apply_theme_sync(self):
+        """轻量同步换肤：只改样式，不重建控件、不画图、不查库。"""
+        t = theme()
+
+        for frame, tl, vl, cl in (
+                (self.card1, self.card1_title, self.card1_val, self.card1_comp),
+                (self.card2, self.card2_title, self.card2_val, self.card2_comp),
+                (self.card3, self.card3_title, self.card3_val, self.card3_comp),
+        ):
+            frame.setObjectName("taskCard")
+            frame.setStyleSheet(
+                f"QFrame#taskCard{{background:{t['card_bg']};border:1px solid {t['card_border']};border-radius:10px;}}"
+            )
+            tl.setStyleSheet(
+                f"color:{t['text_muted']};font-size:13px;border:none;background:transparent;"
+            )
+            vl.setStyleSheet(
+                f"color:{t['text_strong']};font-weight:900;font-size:26px;border:none;background:transparent;"
+            )
+            cl.setStyleSheet(
+                f"font-size:13px; font-weight:bold; color:{t['text_muted']}; border:none; background:transparent;"
+            )
+
+        try:
+            self.refresh_top()
+        except Exception:
+            pass
+
+        self.update_chart_mode_styles()
+        self.update_dot_styles()
+        self.update_lock_btn()
+        self.update_legend_styles()
+
+        for name, fn in (
+                ("log", self.log.apply_theme_sync),
+                ("todo", self.todo.apply_theme_sync),
+                ("diary", self.diary.apply_theme_sync),
+        ):
+            try:
+                fn()
+            except Exception as e:
+                import traceback
+                print(f"[apply_theme_sync:{name}] {e}")
+                traceback.print_exc()
+
+        try:
+            self.figure.patch.set_facecolor(t["chart_bg"])
+            if self._chart_ax is not None:
+                self._chart_ax.set_facecolor(t["chart_bg"])
+            self.canvas.draw_idle()
+        except Exception:
+            pass
+
+    def apply_theme_heavy(self):
+        """重型/延迟部分：图表重绘、Markdown 重布局等。"""
+        self.rebuild_legend()
         self.draw_chart()
 
 class TitleBarButton(QPushButton):
@@ -7153,6 +7476,8 @@ class MainWindow(QMainWindow):
         else:
             self.stop_ui_timers()
 
+        self.setStyleSheet(theme_qss())
+
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._on_window_restored)
@@ -7373,10 +7698,24 @@ class MainWindow(QMainWindow):
         w = self.tab_widget.widget(index)
         if isinstance(w, TaskPage):
             if getattr(w, "_theme_dirty", False):
-                w.apply_theme()
+                w.apply_theme_sync()
                 w._theme_dirty = False
+                QTimer.singleShot(0, lambda p=w: self._deferred_page_theme_heavy(p))
             if is_window_ui_active(self):
-                QTimer.singleShot(0, lambda p=w: p.force_relayout_and_refresh() if is_window_ui_active(self) else None)
+                QTimer.singleShot(0, lambda p=w: self._deferred_force_relayout(p))
+
+    def _deferred_page_theme_heavy(self, page):
+        try:
+            page.apply_theme_heavy()
+        except RuntimeError:
+            return
+
+    def _deferred_force_relayout(self, page):
+        try:
+            if is_window_ui_active(self):
+                page.force_relayout_and_refresh()
+        except RuntimeError:
+            return
 
     def load_tasks(self, select_id: Optional[int] = None):
         tasks = list(self.db.get_tasks())
@@ -7769,8 +8108,41 @@ class MainWindow(QMainWindow):
         new = "dark" if theme_name() == "light" else "light"
         set_theme_name(new)
         self.db.set_setting("theme", new)
-        apply_app_style(QApplication.instance())
 
+        apply_app_style(QApplication.instance())
+        self.setStyleSheet(theme_qss())
+
+        self.title_bar.apply_theme()
+        self.apply_welcome_btn_style()
+        self.update_tab_button_colors()
+
+        cur = self.tab_widget.currentWidget()
+
+        # 立即同步更新当前页基础样式，避免上下颜色不一致
+        for page in self.pages.values():
+            if page is cur:
+                try:
+                    page.apply_theme_sync()
+                except Exception:
+                    pass
+                page._theme_dirty = False
+            else:
+                page._theme_dirty = True
+
+        QTimer.singleShot(0, self._apply_theme_heavy)
+
+    def _apply_theme_heavy(self):
+        cur = self.tab_widget.currentWidget()
+        if isinstance(cur, TaskPage):
+            cur.apply_theme_heavy()
+
+        t = theme()
+        self.act_show.setIcon(ic("mdi.window-maximize", t["text"]))
+        self.act_set.setIcon(ic("mdi.cog", t["text"]))
+        self.act_quit.setIcon(ic("mdi.exit-to-app", t["text"]))
+        self.tray.setIcon(app_icon())
+
+    def _apply_theme_to_pages(self):
         cur = self.tab_widget.currentWidget()
         for page in self.pages.values():
             if page is cur:
@@ -7778,10 +8150,6 @@ class MainWindow(QMainWindow):
                 page._theme_dirty = False
             else:
                 page._theme_dirty = True
-
-        self.title_bar.apply_theme()
-        self.apply_welcome_btn_style()
-        self.update_tab_button_colors()
 
         t = theme()
         self.act_show.setIcon(ic("mdi.window-maximize", t["text"]))
