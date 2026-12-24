@@ -3372,9 +3372,12 @@ class LogWidget(QFrame):
         return super().eventFilter(obj, event)
 
     def _auto_refresh(self):
-        if self.isVisible():
-            self.refresh_proc_list()
-            self.refresh()
+        if not is_window_ui_active(self.window()):
+            return
+        if not self.isVisible():
+            return
+        self.refresh_proc_list()
+        self.refresh()
 
     def open_all_logs(self):
         dlg = AllLogsDialog(self.db, self.task_id, self)
@@ -3518,6 +3521,19 @@ class LogWidget(QFrame):
         self._last_sig = None
         self.refresh()
         QTimer.singleShot(0, self.update_proc_arrow_visibility)
+
+    def force_relayout(self):
+        try:
+            self.proc_layout.invalidate()
+            self.proc_widget.adjustSize()
+            self.proc_widget.updateGeometry()
+            self.proc_scroll.updateGeometry()
+            self.list.doItemsLayout()
+            self.list.updateGeometry()
+            self.reposition_proc_arrows()
+            self.update_proc_arrow_visibility()
+        except Exception:
+            pass
 
 
 class TodoWidget(QFrame):
@@ -3914,6 +3930,18 @@ class TodoWidget(QFrame):
         """)
         self.update_toggle_icons()
         self.refresh()
+        self.force_relayout()
+
+    def force_relayout(self):
+        try:
+            self.scroll_layout.invalidate()
+            self.scroll_layout.activate()
+            for w in self.scroll_content.findChildren(TodoRowWidget):
+                w.finalize()
+            self.scroll_content.updateGeometry()
+            self.scroll.updateGeometry()
+        except Exception:
+            pass
 
     def get_ui_state(self) -> dict:
         return {
@@ -4241,6 +4269,15 @@ class CollapsibleMarkdownPreview(QWidget):
         finally:
             self._updating = False
 
+    def force_relayout(self):
+        try:
+            self._update_layout(force=True)
+            self.updateGeometry()
+            if self.parentWidget() is not None:
+                self.parentWidget().updateGeometry()
+        except RuntimeError:
+            return
+
     def _layout_collapsed(self, w: int):
         h = self._max_height
         self.browser.setGeometry(0, 0, w, h)
@@ -4367,6 +4404,11 @@ class DiaryWidget(QFrame):
         self.vbox.insertWidget(idx, new)
         self.day_widgets[today] = new
         old.deleteLater()
+        try:
+            self.vbox.activate()
+            self.container.updateGeometry()
+        except Exception:
+            pass
 
     def build_day(self, d: date):
         t = theme()
@@ -4534,6 +4576,22 @@ class DiaryWidget(QFrame):
             self.vbox.insertWidget(idx, new)
             self.day_widgets[d] = new
             old.deleteLater()
+        try:
+            self.vbox.activate()
+            self.container.updateGeometry()
+        except Exception:
+            pass
+
+    def force_relayout(self):
+        try:
+            self.vbox.invalidate()
+            self.vbox.activate()
+            for w in self.container.findChildren(CollapsibleMarkdownPreview):
+                w.force_relayout()
+            self.container.updateGeometry()
+            self.scroll.updateGeometry()
+        except Exception:
+            pass
 
 def lighten_color(color, amount: float = 0.35):
     from matplotlib.colors import to_rgb
@@ -4848,6 +4906,8 @@ class TaskPage(QWidget):
 
     def _auto_scroll_cards(self):
         if not self._card_auto_scroll:
+            return
+        if not is_window_ui_active(self.window()):
             return
         if not self.isVisible():
             return
@@ -5810,6 +5870,8 @@ class TaskPage(QWidget):
         self._resize_timer.start()
 
     def _redraw_after_resize(self):
+        if not is_window_ui_active(self.window()):
+            return
         if self._chart_data is None:
             return
         if self.canvas.width() < 60 or self.canvas.height() < 60:
@@ -6008,6 +6070,59 @@ class TaskPage(QWidget):
         self.update_dot_styles()
         self.update_lock_btn()
         self.update_chart_mode_styles()
+
+    def set_timers_running(self, running: bool):
+        if running:
+            self._setup_card_timer()
+            if self._card_auto_scroll:
+                self._card_timer.start()
+            if getattr(self, "log", None) is not None:
+                if not self.log.timer.isActive():
+                    self.log.timer.start(3000)
+        else:
+            self._card_timer.stop()
+            if getattr(self, "log", None) is not None:
+                self.log.timer.stop()
+
+    def force_relayout_and_refresh(self):
+        if not is_window_ui_active(self.window()):
+            return
+        try:
+            self.refresh_top()
+            self.update_chart()
+        except Exception:
+            pass
+        try:
+            self.diary.refresh_today()
+        except Exception:
+            pass
+        try:
+            self.log.refresh_proc_list()
+            self.log.refresh()
+        except Exception:
+            pass
+        try:
+            self.legend_layout.invalidate()
+            self.legend_widget.adjustSize()
+            self.legend_widget.updateGeometry()
+        except Exception:
+            pass
+        self.todo.force_relayout()
+        self.diary.force_relayout()
+        self.log.force_relayout()
+        try:
+            if self.canvas.width() >= 60 and self.canvas.height() >= 60:
+                self._last_sig = None
+                self.update_chart()
+        except Exception:
+            pass
+        try:
+            self.top_frame.updateGeometry()
+            if self.layout() is not None:
+                self.layout().activate()
+        except Exception:
+            pass
+        self.update()
 
     def save_ui_state(self):
         state = {
@@ -6916,6 +7031,19 @@ class SingleInstance(QObject):
                 pass
 
 
+def is_window_ui_active(win: QWidget) -> bool:
+    try:
+        if win is None:
+            return False
+        if not win.isVisible():
+            return False
+        if win.isMinimized():
+            return False
+        return True
+    except Exception:
+        return False
+
+
 class MainWindow(QMainWindow):
     def __init__(self, db: DB, worker_manager: WorkerManager, idle_monitor: GlobalIdleMonitor):
         super().__init__()
@@ -7008,13 +7136,30 @@ class MainWindow(QMainWindow):
         self.tray.activated.connect(self.on_tray_activated)
         self.tray.show()
 
+        self.ui_timer = QTimer(self)
+        self.ui_timer.timeout.connect(self.refresh_current)
+
+        self._restore_timer = QTimer(self)
+        self._restore_timer.setSingleShot(True)
+        self._restore_timer.setInterval(50)
+        self._restore_timer.timeout.connect(self._restore_ui_now)
+
         self.load_tasks()
 
-        self.ui_timer = QTimer()
-        self.ui_timer.timeout.connect(self.refresh_current)
-        self.ui_timer.start(10000)
-
         self.title_bar.apply_theme()
+
+        if is_window_ui_active(self):
+            self.start_ui_timers()
+        else:
+            self.stop_ui_timers()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        QTimer.singleShot(0, self._on_window_restored)
+
+    def hideEvent(self, event):
+        self.stop_ui_timers()
+        super().hideEvent(event)
 
     def apply_welcome_btn_style(self):
         th = theme()
@@ -7079,6 +7224,10 @@ class MainWindow(QMainWindow):
         if event.type() == QEvent.Type.WindowStateChange:
             self._is_custom_maximized = False
             QTimer.singleShot(0, self.update_max_button)
+            if self.isMinimized():
+                self.stop_ui_timers()
+            else:
+                QTimer.singleShot(0, self._on_window_restored)
         super().changeEvent(event)
 
     def _hit_edges(self, pos):
@@ -7157,12 +7306,63 @@ class MainWindow(QMainWindow):
                         return True
         return False
 
+    def start_ui_timers(self):
+        ui_timer = getattr(self, "ui_timer", None)
+        if ui_timer is not None and not ui_timer.isActive():
+            ui_timer.start(10000)
+        for page in getattr(self, "pages", {}).values():
+            try:
+                page.set_timers_running(True)
+            except Exception:
+                pass
+
+    def stop_ui_timers(self):
+        ui_timer = getattr(self, "ui_timer", None)
+        if ui_timer is not None:
+            ui_timer.stop()
+        rt = getattr(self, "_restore_timer", None)
+        if rt is not None:
+            rt.stop()
+        for page in getattr(self, "pages", {}).values():
+            try:
+                page.set_timers_running(False)
+            except Exception:
+                pass
+
+    def _on_window_restored(self):
+        if not is_window_ui_active(self):
+            return
+        self.start_ui_timers()
+        rt = getattr(self, "_restore_timer", None)
+        if rt is not None:
+            rt.start()
+
+    def _restore_ui_now(self):
+        if not is_window_ui_active(self):
+            return
+        self.force_relayout_and_refresh_current()
+
+    def force_relayout_and_refresh_current(self):
+        try:
+            if self.layout() is not None:
+                self.layout().activate()
+            cw = self.centralWidget()
+            if cw is not None:
+                cw.updateGeometry()
+            w = self.tab_widget.currentWidget()
+            if isinstance(w, TaskPage):
+                w.force_relayout_and_refresh()
+            self.update()
+        except Exception:
+            pass
+
     def show_normal(self):
         if self.isMinimized():
             self.showNormal()
         self.show()
         self.raise_()
         self.activateWindow()
+        QTimer.singleShot(0, self._on_window_restored)
 
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -7171,9 +7371,12 @@ class MainWindow(QMainWindow):
     def on_tab_changed(self, index):
         self.update_tab_button_colors()
         w = self.tab_widget.widget(index)
-        if isinstance(w, TaskPage) and getattr(w, "_theme_dirty", False):
-            w.apply_theme()
-            w._theme_dirty = False
+        if isinstance(w, TaskPage):
+            if getattr(w, "_theme_dirty", False):
+                w.apply_theme()
+                w._theme_dirty = False
+            if is_window_ui_active(self):
+                QTimer.singleShot(0, lambda p=w: p.force_relayout_and_refresh() if is_window_ui_active(self) else None)
 
     def load_tasks(self, select_id: Optional[int] = None):
         tasks = list(self.db.get_tasks())
@@ -7209,7 +7412,10 @@ class MainWindow(QMainWindow):
             if last_id and last_id in self.pages:
                 self.tab_widget.setCurrentWidget(self.pages[last_id])
         self.update_tab_button_colors()
-        self.refresh_current()
+        if is_window_ui_active(self):
+            self.refresh_current()
+        else:
+            self.stop_ui_timers()
         self.worker_manager.sync(tasks)
 
     def update_tab_button_colors(self):
@@ -7463,6 +7669,7 @@ class MainWindow(QMainWindow):
     def restart_application(self):
         log_main_event("APP_RESTART", "准备重启主进程")
         self.save_all_ui_state()
+        self.stop_ui_timers()
         try:
             self.worker_manager.stop_all()
         except Exception:
@@ -7488,6 +7695,8 @@ class MainWindow(QMainWindow):
         QApplication.quit()
 
     def refresh_current(self):
+        if not is_window_ui_active(self):
+            return
         w = self.tab_widget.currentWidget()
         if isinstance(w, TaskPage):
             w.refresh_top()
@@ -7498,6 +7707,7 @@ class MainWindow(QMainWindow):
 
     def quit_app(self):
         self.save_all_ui_state()
+        self.stop_ui_timers()
         self.worker_manager.stop_all()
         self.idle_monitor.stop()
         self.tray.hide()
@@ -7506,6 +7716,7 @@ class MainWindow(QMainWindow):
     def closeEvent(self, event):
         behavior = self.db.get_setting("close_behavior", "ask")
         if behavior == "tray":
+            self.stop_ui_timers()
             event.ignore()
             self.save_all_ui_state()
             self.hide()
@@ -7513,6 +7724,7 @@ class MainWindow(QMainWindow):
             return
         if behavior == "quit":
             self.save_all_ui_state()
+            self.stop_ui_timers()
             self.worker_manager.stop_all()
             self.idle_monitor.stop()
             event.accept()
@@ -7536,6 +7748,7 @@ class MainWindow(QMainWindow):
             if cb.isChecked():
                 self.db.set_setting("close_behavior", "tray")
             self.save_all_ui_state()
+            self.stop_ui_timers()
             event.ignore()
             self.hide()
             self.show_tray_message("程序已最小化到托盘，继续记录中。")
@@ -7543,6 +7756,7 @@ class MainWindow(QMainWindow):
             if cb.isChecked():
                 self.db.set_setting("close_behavior", "quit")
             self.save_all_ui_state()
+            self.stop_ui_timers()
             self.worker_manager.stop_all()
             self.idle_monitor.stop()
             event.accept()
