@@ -15,8 +15,8 @@ import psutil
 
 from PySide6.QtCore import (
     Qt, QTimer, QSize, QFileInfo, QPoint, QPointF, QRectF, QEvent,
-    QPropertyAnimation, QEasingCurve, QRect, QObject, Signal, QProcess, QUrl,
-    QStandardPaths, QDate,
+    QPropertyAnimation, QVariantAnimation, QEasingCurve, QRect, QObject,
+    Signal, QProcess, QUrl, QStandardPaths, QDate
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QFont, QAction, QPalette,
@@ -815,6 +815,7 @@ ICON_ALIASES = {
     "mdi.desktop-classic": ["mdi.desktop-classic", "mdi.monitor"],
     "mdi.chevron-left": ["mdi.chevron-left", "mdi.menu-left"],
     "mdi.chevron-up": ["mdi.chevron-up", "mdi.menu-up"],
+    "mdi.refresh": ["mdi.refresh", "mdi.reload"],
 }
 
 
@@ -1111,6 +1112,13 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         p.drawRoundedRect(QRectF(8, 12, 48, 30), 3, 3)
         p.drawLine(24, 48, 40, 48)
         p.drawLine(32, 42, 32, 48)
+
+    elif key in ("refresh", "reload"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.0))
+        p.drawArc(QRectF(10, 10, 44, 44), 40 * 16, 280 * 16)
+        p.drawLine(44, 12, 54, 22)
+        p.drawLine(54, 22, 44, 30)
 
     elif key == "file":
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -2686,6 +2694,7 @@ class ProcFilterChip(QFrame):
         self.setObjectName("procFilterChip")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self.setMinimumHeight(30)
 
         h = QHBoxLayout(self)
         h.setContentsMargins(6, 2, 8, 2)
@@ -2693,6 +2702,7 @@ class ProcFilterChip(QFrame):
 
         icon_lbl = QLabel()
         icon_lbl.setFixedSize(20, 20)
+        icon_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
         icon_lbl.setPixmap(process_icon(proc["name"], proc["path"]).pixmap(18, 18))
         icon_lbl.setStyleSheet("border:none; background:transparent;")
         icon_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
@@ -2723,19 +2733,20 @@ class ProcFilterChip(QFrame):
             bg = t["log_proc_bg"]
             border = t["log_proc_border"]
             fg = t["text"]
+
         self.setStyleSheet(f"""
             QFrame#procFilterChip {{
                 background: {bg};
                 border: 1px solid {border};
-                border-radius: 12px;
+                border-radius: 14px;
             }}
             QFrame#procFilterChip:hover {{
                 border-color: {t['accent']};
             }}
         """)
-        self.name_lbl.setObjectName("procChipName")
         self.name_lbl.setStyleSheet(
-            f"QLabel#procChipName {{ color:{fg}; border:none; background:transparent; font-weight:600; }}"
+            f"color:{fg}; border:none; background:transparent; "
+            f"font-family:'Microsoft YaHei'; font-size:13px; font-weight:600;"
         )
 
     def mousePressEvent(self, event):
@@ -3261,7 +3272,7 @@ class ScrollArrowButton(QPushButton):
 
 
 class LogWidget(QFrame):
-    def __init__(self, db: DB, task_id: int, parent=None):
+    def __init__(self, db: DB, task_id: int, parent=None, defer_loading: bool = False):
         super().__init__(parent)
         self.db = db
         self.task_id = task_id
@@ -3384,12 +3395,15 @@ class LogWidget(QFrame):
 
         self._last_sig = None
         self._last_proc_sig = None
+        self._last_procs_list_sig = None
+        self._last_filter_sig = None
         self.timer = QTimer(self)
         self.timer.timeout.connect(self._auto_refresh)
         self.timer.start(3000)
 
-        self.refresh_proc_list()
-        self.refresh()
+        if not defer_loading:
+            self.refresh_proc_list()
+            self.refresh()
         QTimer.singleShot(0, self.reposition_proc_arrows)
 
     def apply_theme_sync(self):
@@ -3528,9 +3542,8 @@ class LogWidget(QFrame):
             self._filter_process_id = None
         else:
             self._filter_process_id = proc_id
-        self._last_proc_sig = None
-        self.refresh_proc_list()
         self._last_sig = None
+        self.refresh_proc_list()
         self.refresh()
 
     def refresh_proc_list(self):
@@ -3539,11 +3552,33 @@ class LogWidget(QFrame):
         if self._filter_process_id is not None and self._filter_process_id not in active_ids:
             self._filter_process_id = None
 
-        sig = [(p["id"], p["name"], p["path"], p["alias"]) for p in procs]
-        sig.append(("__filter__", self._filter_process_id))
-        if sig == self._last_proc_sig:
+        list_sig = [(p["id"], p["name"], p["path"], p["alias"]) for p in procs]
+        old_list_sig = getattr(self, "_last_procs_list_sig", None)
+        old_filter = getattr(self, "_last_filter_sig", None)
+
+        if list_sig == old_list_sig:
+            # 列表未变化：只更新选中状态，不重建控件，避免滚动条重置和箭头闪烁
+            if self._filter_process_id != old_filter:
+                self._last_filter_sig = self._filter_process_id
+                for chip in self.proc_widget.findChildren(ProcFilterChip):
+                    try:
+                        pid = chip.proc["id"] if isinstance(chip.proc, dict) else chip.proc["id"]
+                    except Exception:
+                        pid = None
+                    if pid is None:
+                        sel = (self._filter_process_id is None)
+                    else:
+                        sel = (self._filter_process_id == pid)
+                    chip.selected = sel
+                    chip.apply_theme()
             return
-        self._last_proc_sig = sig
+
+        self._last_procs_list_sig = list_sig
+        self._last_filter_sig = self._filter_process_id
+        self._last_proc_sig = list_sig
+
+        sb = self.proc_scroll.horizontalScrollBar()
+        old_val = sb.value()
 
         while self.proc_layout.count():
             item = self.proc_layout.takeAt(0)
@@ -3579,7 +3614,15 @@ class LogWidget(QFrame):
         self.proc_layout.addStretch()
         self.proc_widget.adjustSize()
         self.proc_widget.updateGeometry()
-        QTimer.singleShot(0, self.update_proc_arrow_visibility)
+
+        def restore_scroll():
+            try:
+                sb.setValue(old_val)
+            except RuntimeError:
+                return
+            self.update_proc_arrow_visibility()
+
+        QTimer.singleShot(0, restore_scroll)
 
     def refresh(self):
         rows = self.db.get_logs_today(
@@ -3677,7 +3720,7 @@ class LogWidget(QFrame):
 
 
 class TodoWidget(QFrame):
-    def __init__(self, db: DB, task_id: int, parent=None):
+    def __init__(self, db: DB, task_id: int, parent=None, defer_loading: bool = False):
         super().__init__(parent)
         self.db = db
         self.task_id = task_id
@@ -3807,7 +3850,8 @@ class TodoWidget(QFrame):
         self.submit_btn.clicked.connect(lambda: self.submit(False))
         self.submit_imp_btn.clicked.connect(lambda: self.submit(True))
         self.update_submit_state()
-        self.refresh()
+        if not defer_loading:
+            self.refresh()
 
     def apply_theme_sync(self):
         t = theme()
@@ -3856,6 +3900,9 @@ class TodoWidget(QFrame):
                 t["text"],
             )
         )
+
+    def initial_load(self):
+        self.refresh()
 
     def toggle_unfinished(self):
         vis = self.unfinished_container.isHidden()
@@ -4526,7 +4573,7 @@ class CollapsibleMarkdownPreview(QWidget):
 
 
 class DiaryWidget(QFrame):
-    def __init__(self, db: DB, task_id: int, parent=None):
+    def __init__(self, db: DB, task_id: int, parent=None, defer_loading: bool = False):
         super().__init__(parent)
         self.db = db
         self.task_id = task_id
@@ -4563,7 +4610,8 @@ class DiaryWidget(QFrame):
         self.day_widgets: Dict[date, QWidget] = {}
 
         self.scroll.verticalScrollBar().valueChanged.connect(self.on_scroll)
-        self.load_more()
+        if not defer_loading:
+            self.load_more()
 
     def apply_theme_sync(self):
         t = theme()
@@ -4637,6 +4685,9 @@ class DiaryWidget(QFrame):
                 pass
 
         self.container.update()
+
+    def initial_load(self):
+        self.load_more()
 
     def on_scroll(self, value):
         sb = self.scroll.verticalScrollBar()
@@ -5013,7 +5064,7 @@ class LegendButton(QPushButton):
         return super().minimumSizeHint()
 
 class TaskPage(QWidget):
-    def __init__(self, db: DB, task_id: int, main_window, parent=None):
+    def __init__(self, db: DB, task_id: int, main_window, parent=None, defer_loading: bool = False):
         super().__init__(parent)
         self.db = db
         self.task_id = task_id
@@ -5153,9 +5204,9 @@ class TaskPage(QWidget):
         root.addWidget(self.top_frame)
 
         splitter = QSplitter(Qt.Orientation.Horizontal)
-        self.log = LogWidget(db, task_id)
-        self.todo = TodoWidget(db, task_id)
-        self.diary = DiaryWidget(db, task_id)
+        self.log = LogWidget(db, task_id, defer_loading=defer_loading)
+        self.todo = TodoWidget(db, task_id, defer_loading=defer_loading)
+        self.diary = DiaryWidget(db, task_id, defer_loading=defer_loading)
         splitter.addWidget(self.log)
         splitter.addWidget(self.todo)
         splitter.addWidget(self.diary)
@@ -5178,9 +5229,38 @@ class TaskPage(QWidget):
         if self._card_auto_scroll:
             self._card_timer.start()
 
-        self.refresh_top(force=True)
-        self.update_chart()
-        self.load_saved_state()
+        if not defer_loading:
+            self.load_light()
+            self.load_heavy(restore_state=True)
+
+    def load_light(self):
+        try:
+            self.refresh_top(force=True)
+        except Exception:
+            pass
+        try:
+            self.todo.initial_load()
+        except Exception:
+            pass
+
+    def load_heavy(self, restore_state: bool = False):
+        try:
+            self.log.initial_load()
+        except Exception:
+            pass
+        try:
+            self.diary.initial_load()
+        except Exception:
+            pass
+        try:
+            self.update_chart()
+        except Exception:
+            pass
+        if restore_state:
+            try:
+                self.load_saved_state()
+            except Exception:
+                pass
 
     def make_card(self, title: str):
         t = theme()
@@ -6723,6 +6803,12 @@ class CustomTitleBar(QFrame):
         self.new_task_btn.clicked.connect(self.mw.new_task)
         layout.addWidget(self.new_task_btn)
 
+        self.refresh_btn = QPushButton(" 刷新")
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.setIconSize(QSize(16, 16))
+        self.refresh_btn.clicked.connect(self.mw.refresh_all)
+        layout.addWidget(self.refresh_btn)
+
         layout.addStretch()
 
         # 右侧：白天/黑夜 | 最小化 | 最大化 | 关闭
@@ -6782,8 +6868,10 @@ class CustomTitleBar(QFrame):
         """
         self.settings_btn.setStyleSheet(left_btn_style)
         self.new_task_btn.setStyleSheet(left_btn_style)
+        self.refresh_btn.setStyleSheet(left_btn_style)
         self.settings_btn.setIcon(ic("mdi.cog", t["text"]))
         self.new_task_btn.setIcon(ic("mdi.plus", t["text"]))
+        self.refresh_btn.setIcon(ic("mdi.refresh", t["text"]))
 
         win_btn_style = f"""
             QPushButton {{
@@ -7460,6 +7548,177 @@ def is_window_ui_active(win: QWidget) -> bool:
         return False
 
 
+class SkeletonPage(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setObjectName("skeletonPage")
+        self._shimmer_w = 220.0
+        self._shimmer_pos = -self._shimmer_w
+        self._running = False
+
+        self._anim = QVariantAnimation(self)
+        self._anim.setDuration(1200)
+        self._anim.setStartValue(-self._shimmer_w)
+        self._anim.setEndValue(1400.0)
+        self._anim.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._anim.setLoopCount(-1)
+        self._anim.valueChanged.connect(self._on_shimmer)
+
+    def _on_shimmer(self, value):
+        try:
+            self._shimmer_pos = float(value)
+            self.update()
+        except Exception:
+            pass
+
+    def _restart_anim(self):
+        self._anim.stop()
+        self._shimmer_pos = -self._shimmer_w
+        self._anim.setStartValue(-self._shimmer_w)
+        self._anim.setEndValue(max(1400.0, float(self.width()) + self._shimmer_w))
+        self._anim.start()
+        self.update()
+
+    def start(self):
+        self._running = True
+        self.show()
+        self._restart_anim()
+
+    def stop(self):
+        self._running = False
+        self._anim.stop()
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        if self._running:
+            self._restart_anim()
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self._running:
+            self._anim.setEndValue(max(1400.0, float(self.width()) + self._shimmer_w))
+
+    def _shimmer_color(self, t):
+        if theme_name() == "dark":
+            return QColor(255, 255, 255, 130)
+        return QColor(148, 163, 184, 135)
+
+    def paintEvent(self, event):
+        t = theme()
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        w = self.width()
+        h = self.height()
+        if w <= 0 or h <= 0:
+            p.end()
+            return
+
+        p.fillRect(self.rect(), QColor(t["bg"]))
+
+        base = QColor(t["card_bg"])
+        border = QColor(t["card_border"])
+        inner = QColor(t["panel_border"] if theme_name() == "dark" else "#e2e8f0")
+
+        def draw_shimmer(path, rect):
+            if not self._running:
+                return
+            p.save()
+            p.setClipPath(path)
+            sx = self._shimmer_pos
+            sw = self._shimmer_w
+            grad = QLinearGradient(sx, 0, sx + sw, 0)
+            c0 = QColor(255, 255, 255, 0)
+            c1 = self._shimmer_color(t)
+            c2 = QColor(255, 255, 255, 0)
+            grad.setColorAt(0.0, c0)
+            grad.setColorAt(0.45, c1)
+            grad.setColorAt(0.55, c1)
+            grad.setColorAt(1.0, c2)
+            p.fillRect(rect, grad)
+            p.restore()
+
+        def block(x, y, bw, bh, r=10):
+            if bw <= 4 or bh <= 4:
+                return
+            rect = QRectF(x, y, bw, bh)
+            path = QPainterPath()
+            path.addRoundedRect(rect, r, r)
+            p.fillPath(path, base)
+            p.strokePath(path, QPen(border, 1))
+            draw_shimmer(path, rect)
+
+        def bar(x, y, bw, bh, r=4):
+            if bw <= 2 or bh <= 1:
+                return
+            rect = QRectF(x, y, bw, bh)
+            path = QPainterPath()
+            path.addRoundedRect(rect, r, r)
+            p.fillPath(path, inner)
+            draw_shimmer(path, rect)
+
+        margin = 16
+        gap = 12
+        total_w = max(100, w - margin * 2)
+
+        top_y = 16
+        card_h = 96
+        card_w = (total_w - gap * 2) / 3.0
+        for i in range(3):
+            x = margin + i * (card_w + gap)
+            block(x, top_y, card_w, card_h, 10)
+            bar(x + 14, top_y + 14, card_w * 0.38, 9, 3)
+            bar(x + 14, top_y + 34, card_w * 0.58, 22, 5)
+            bar(x + 14, top_y + 68, card_w * 0.45, 8, 3)
+
+        chart_y = top_y + card_h + gap
+        chart_h = max(170, int(h * 0.32))
+        block(margin, chart_y, total_w, chart_h, 12)
+
+        chart_inner_x = margin + 42
+        chart_inner_y = chart_y + 22
+        chart_inner_w = total_w - 70
+        chart_inner_h = chart_h - 52
+        for gi in range(5):
+            gy = chart_inner_y + gi * chart_inner_h / 4.0
+            bar(chart_inner_x, gy, chart_inner_w, 1.5, 1)
+
+        bar_count = 14
+        bar_gap = 10
+        bar_w = max(6.0, (chart_inner_w - bar_gap * (bar_count - 1)) / bar_count)
+        heights = [0.18, 0.25, 0.15, 0.32, 0.2, 0.42, 0.28, 0.55, 0.34, 0.48, 0.62, 0.4, 0.52, 0.3]
+        for bi in range(bar_count):
+            bh = max(8.0, chart_inner_h * heights[bi % len(heights)])
+            bx = chart_inner_x + bi * (bar_w + bar_gap)
+            by = chart_inner_y + chart_inner_h - bh
+            bar(bx, by, bar_w, bh, 3)
+
+        bottom_y = chart_y + chart_h + gap
+        bottom_h = max(120, h - bottom_y - margin)
+        bottom_w = (total_w - gap * 2) / 3.0
+        for col in range(3):
+            x = margin + col * (bottom_w + gap)
+            block(x, bottom_y, bottom_w, bottom_h, 10)
+            bar(x + 14, bottom_y + 14, bottom_w * 0.42, 11, 3)
+            bar(x + 14, bottom_y + 34, bottom_w * 0.28, 8, 3)
+
+            row_count = max(3, int((bottom_h - 64) / 30))
+            for r in range(row_count):
+                ry = bottom_y + 56 + r * 28
+                if ry + 18 > bottom_y + bottom_h - 10:
+                    break
+                if col == 0:
+                    bar(x + 14, ry + 4, 14, 14, 4)
+                    bar(x + 34, ry + 6, bottom_w * 0.52, 9, 3)
+                elif col == 1:
+                    bar(x + 14, ry + 4, 16, 16, 5)
+                    bar(x + 38, ry + 6, bottom_w * 0.58, 9, 3)
+                else:
+                    bar(x + 14, ry + 4, bottom_w - 28, 18, 4)
+
+        p.end()
+
+
 class MainWindow(QMainWindow):
     def __init__(self, db: DB, worker_manager: WorkerManager, idle_monitor: GlobalIdleMonitor):
         super().__init__()
@@ -7497,6 +7756,7 @@ class MainWindow(QMainWindow):
         # 兼容旧引用
         self.settings_btn = self.title_bar.settings_btn
         self.plus_btn = self.title_bar.new_task_btn
+        self.refresh_btn = self.title_bar.refresh_btn
         self.theme_btn = self.title_bar.theme_btn
         self.min_btn = self.title_bar.min_btn
         self.max_btn = self.title_bar.max_btn
@@ -7512,6 +7772,9 @@ class MainWindow(QMainWindow):
 
         self.stack = QStackedWidget()
         body_lay.addWidget(self.stack)
+
+        self.skeleton_page = SkeletonPage()
+        self.stack.addWidget(self.skeleton_page)
 
         self.welcome = QWidget()
         self.welcome.setObjectName("welcomePage")
@@ -7560,7 +7823,9 @@ class MainWindow(QMainWindow):
         self._restore_timer.setInterval(50)
         self._restore_timer.timeout.connect(self._restore_ui_now)
 
-        self.load_tasks()
+        self.stack.setCurrentWidget(self.skeleton_page)
+        self.skeleton_page.start()
+        QTimer.singleShot(450, self._startup_load)
 
         self.title_bar.apply_theme()
 
@@ -7810,7 +8075,75 @@ class MainWindow(QMainWindow):
         except RuntimeError:
             return
 
-    def load_tasks(self, select_id: Optional[int] = None):
+    def _startup_load(self):
+        self.load_tasks(defer_loading=True)
+        QTimer.singleShot(0, self._startup_step_light)
+
+    def _startup_step_light(self):
+        page = self.tab_widget.currentWidget()
+        if isinstance(page, TaskPage):
+            try:
+                page.load_light()
+            except Exception:
+                pass
+        QTimer.singleShot(0, self._startup_step_heavy)
+
+    def _startup_step_heavy(self):
+        page = self.tab_widget.currentWidget()
+        if isinstance(page, TaskPage):
+            try:
+                page.load_heavy(restore_state=True)
+            except Exception:
+                pass
+        QTimer.singleShot(0, self._startup_finish)
+
+    def _startup_finish(self):
+        try:
+            if self.tab_widget.count() > 0:
+                self.stack.setCurrentWidget(self.tab_widget)
+            else:
+                self.stack.setCurrentWidget(self.welcome)
+        finally:
+            self.skeleton_page.stop()
+
+    def refresh_all(self):
+        cur = self.tab_widget.currentWidget()
+
+        if isinstance(cur, TaskPage):
+            self.skeleton_page.start()
+            self.stack.setCurrentWidget(self.skeleton_page)
+            QTimer.singleShot(0, lambda p=cur: self._refresh_step_light(p))
+        else:
+            self.skeleton_page.start()
+            self.stack.setCurrentWidget(self.skeleton_page)
+            QTimer.singleShot(0, self._reload_tasks_with_skeleton)
+
+    def _refresh_step_light(self, page):
+        try:
+            page.load_light()
+        except Exception:
+            pass
+        QTimer.singleShot(0, lambda: self._refresh_step_heavy(page))
+
+    def _refresh_step_heavy(self, page):
+        try:
+            page.load_heavy()
+        except Exception:
+            pass
+        QTimer.singleShot(0, lambda: self._refresh_finish(page))
+
+    def _refresh_finish(self, page):
+        try:
+            self.stack.setCurrentWidget(self.tab_widget)
+            self.tab_widget.setCurrentWidget(page)
+        finally:
+            self.skeleton_page.stop()
+
+    def _reload_tasks_with_skeleton(self):
+        self.load_tasks(defer_loading=True)
+        QTimer.singleShot(0, self._startup_step_light)
+
+    def load_tasks(self, select_id: Optional[int] = None, defer_loading: bool = False):
         tasks = list(self.db.get_tasks())
         while self.tab_widget.count() > 0:
             w = self.tab_widget.widget(0)
@@ -7821,12 +8154,14 @@ class MainWindow(QMainWindow):
         self.tab_menu_buttons.clear()
         if not tasks:
             self.worker_manager.sync([])
-            self.stack.setCurrentWidget(self.welcome)
+            if not defer_loading:
+                self.stack.setCurrentWidget(self.welcome)
             return
 
-        self.stack.setCurrentWidget(self.tab_widget)
+        if not defer_loading:
+            self.stack.setCurrentWidget(self.tab_widget)
         for task in tasks:
-            page = TaskPage(self.db, task["id"], self)
+            page = TaskPage(self.db, task["id"], self, defer_loading=defer_loading)
             self.pages[task["id"]] = page
             idx = self.tab_widget.addTab(page, task["name"])
             btn = QPushButton("...")
@@ -7844,10 +8179,11 @@ class MainWindow(QMainWindow):
             if last_id and last_id in self.pages:
                 self.tab_widget.setCurrentWidget(self.pages[last_id])
         self.update_tab_button_colors()
-        if is_window_ui_active(self):
-            self.refresh_current()
-        else:
-            self.stop_ui_timers()
+        if not defer_loading:
+            if is_window_ui_active(self):
+                self.refresh_current()
+            else:
+                self.stop_ui_timers()
         self.worker_manager.sync(tasks)
 
     def update_tab_button_colors(self):
@@ -8210,9 +8546,7 @@ class MainWindow(QMainWindow):
         self.update_tab_button_colors()
 
         cur = self.tab_widget.currentWidget()
-
-        # 立即同步更新当前页基础样式，避免上下颜色不一致
-        for page in self.pages.values():
+        for page in getattr(self, "pages", {}).values():
             if page is cur:
                 try:
                     page.apply_theme_sync()
