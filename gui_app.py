@@ -463,6 +463,9 @@ def theme_qss() -> str:
             border: 1px solid {t['input_border']};
             border-radius: 5px;
         }}
+        QLineEdit {{
+            padding: 4px 8px;
+        }}
         QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QPlainTextEdit:focus {{
             border: 1px solid {t['accent']};
         }}
@@ -1220,6 +1223,60 @@ def make_wrap_text(s: str) -> str:
     # 连续的非空白、非中文长串（字母数字符号等）才插入断点
     return re.sub(r"[^\s\u4e00-\u9fff]{8,}", repl, s)
 
+def apply_dialog_primary_button_style(btn: QPushButton):
+    t = theme()
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setFixedHeight(36)
+    btn.setMinimumWidth(92)
+    btn.setStyleSheet(f"""
+        QPushButton {{
+            background: {t['accent']};
+            color: #ffffff;
+            border: 1px solid {t['accent']};
+            border-radius: 6px;
+            padding: 0 16px;
+            font-size: 13px;
+            font-weight: bold;
+            outline: none;
+        }}
+        QPushButton:hover {{
+            background: {t['accent_hover']};
+            border-color: {t['accent_hover']};
+        }}
+        QPushButton:pressed {{
+            background: {t['accent_hover']};
+        }}
+        QPushButton:disabled {{
+            background: {t['panel']};
+            color: {t['text_soft']};
+            border-color: {t['panel_border']};
+        }}
+    """)
+
+
+def apply_dialog_secondary_button_style(btn: QPushButton):
+    t = theme()
+    btn.setCursor(Qt.CursorShape.PointingHandCursor)
+    btn.setFixedHeight(36)
+    btn.setMinimumWidth(92)
+    btn.setStyleSheet(f"""
+        QPushButton {{
+            background: {t['card_bg']};
+            color: {t['text']};
+            border: 1px solid {t['border']};
+            border-radius: 6px;
+            padding: 0 16px;
+            font-size: 13px;
+            outline: none;
+        }}
+        QPushButton:hover {{
+            background: {t['tab_hover']};
+            border-color: {t['accent']};
+        }}
+        QPushButton:pressed {{
+            background: {t['panel_border']};
+        }}
+    """)
 
 def localize_dialog_buttons(btns: QDialogButtonBox):
     mapping = [
@@ -1231,8 +1288,16 @@ def localize_dialog_buttons(btns: QDialogButtonBox):
     ]
     for std, text in mapping:
         b = btns.button(std)
-        if b:
-            b.setText(text)
+        if not b:
+            continue
+        b.setText(text)
+        if std in (
+            QDialogButtonBox.StandardButton.Ok,
+            QDialogButtonBox.StandardButton.Yes,
+        ):
+            apply_dialog_primary_button_style(b)
+        else:
+            apply_dialog_secondary_button_style(b)
             b.ensurePolished()
             fm = b.fontMetrics()
             b.setMinimumWidth(max(72, fm.horizontalAdvance(text) + 36))
@@ -1884,10 +1949,19 @@ class TaskDialog(QDialog):
         self.alias_btn.clicked.connect(self.set_process_alias)
         self.del_btn.clicked.connect(self.del_process)
 
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
-        localize_dialog_buttons(btns)
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
+        self.on_after_save = None
+        self._pending_accept = False
+
+        btns = QDialogButtonBox()
+        self.cancel_btn = btns.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        self.ok_btn = LoadingButton("确定")
+        btns.addButton(self.ok_btn, QDialogButtonBox.ButtonRole.AcceptRole)
+
+        apply_dialog_primary_button_style(self.ok_btn)
+        apply_dialog_secondary_button_style(self.cancel_btn)
+
+        self.ok_btn.clicked.connect(self.accept)
+        self.cancel_btn.clicked.connect(self.reject)
         layout.addWidget(btns)
 
         if task:
@@ -1996,26 +2070,51 @@ class TaskDialog(QDialog):
         self.refresh_list()
 
     def accept(self):
-        name = self.name_edit.text().strip()
-        if not name:
-            show_message(self, "提示", "任务名称不能为空", QMessageBox.Icon.Warning)
+        if self._pending_accept:
             return
-        if self.task_id is None:
-            self.task_id = self.db.create_task(name)
-        else:
-            self.db.update_task_name(self.task_id, name)
-        for p in self.processes:
-            if p["id"] is None:
-                if not p["deleted"]:
-                    self.db.add_process(
-                        self.task_id, p["name"], p["match_type"], p["path"],
-                        p.get("alias", "")
-                    )
-            else:
-                self.db.update_process_deleted(p["id"], 1 if p["deleted"] else 0)
-                self.db.update_process_alias(p["id"], p.get("alias", ""))
-        super().accept()
+        self._pending_accept = True
+        self.ok_btn.set_loading(True)
+        self.cancel_btn.setEnabled(False)
+        QApplication.processEvents()
+        QTimer.singleShot(0, self._do_accept)
 
+    def _do_accept(self):
+        try:
+            name = self.name_edit.text().strip()
+            if not name:
+                raise ValueError("任务名称不能为空")
+
+            if self.task_id is None:
+                self.task_id = self.db.create_task(name)
+            else:
+                self.db.update_task_name(self.task_id, name)
+
+            for p in self.processes:
+                if p["id"] is None:
+                    if not p["deleted"]:
+                        self.db.add_process(
+                            self.task_id, p["name"], p["match_type"],
+                            p["path"], p.get("alias", "")
+                        )
+                else:
+                    self.db.update_process_deleted(p["id"], 1 if p["deleted"] else 0)
+                    self.db.update_process_alias(p["id"], p.get("alias", ""))
+        except Exception as e:
+            self._pending_accept = False
+            self.ok_btn.set_loading(False)
+            self.cancel_btn.setEnabled(True)
+            show_message(self, "错误", f"保存失败：{e}", QMessageBox.Icon.Critical)
+            return
+
+        if self.on_after_save is not None:
+            try:
+                self.on_after_save(self.task_id)
+            except Exception as e:
+                print(f"after_save error: {e}")
+
+        self._pending_accept = False
+        self.ok_btn.set_loading(False)
+        super().accept()
 
 class MarkdownEditorDialog(QDialog):
     def __init__(self, title: str, initial: str = "", parent=None):
@@ -2091,7 +2190,7 @@ class SettingsDialog(QDialog):
             QLineEdit, QSpinBox {{
                 font-size: 14px;
                 min-height: 30px;
-                padding: 2px 8px;
+                padding: 4px 8px;
             }}
             QComboBox {{
                 font-size: 14px;
@@ -2108,9 +2207,8 @@ class SettingsDialog(QDialog):
             }}
             QPushButton {{
                 font-size: 14px;
-                min-height: 28px;
-                padding: 3px 10px;
-                min-width: 60px;
+                padding: 0 12px;
+                min-width: 76px;
             }}
         """)
 
@@ -2180,6 +2278,7 @@ class SettingsDialog(QDialog):
 
         current_db_dir = os.path.dirname(os.path.abspath(self.db.path))
         self.db_dir_edit = QLineEdit(current_db_dir)
+        self.db_dir_edit.setFixedHeight(40)
 
         browse_btn = QPushButton(ic("mdi.folder-open", t["text"]), "浏览...")
         browse_btn.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -2196,16 +2295,16 @@ class SettingsDialog(QDialog):
             if not b.icon().isNull():
                 icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(76, fm.horizontalAdvance(b.text()) + icon_w + 28))
-            b.setMinimumHeight(max(30, fm.height() + 10))
+            b.setFixedHeight(40)
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         db_dir_widget = QWidget()
         db_dir_layout = QHBoxLayout(db_dir_widget)
         db_dir_layout.setContentsMargins(0, 0, 0, 0)
         db_dir_layout.setSpacing(6)
-        db_dir_layout.addWidget(self.db_dir_edit, 1)
-        db_dir_layout.addWidget(browse_btn)
-        db_dir_layout.addWidget(open_dir_btn)
+        db_dir_layout.addWidget(self.db_dir_edit, 1, Qt.AlignmentFlag.AlignVCenter)
+        db_dir_layout.addWidget(browse_btn, 0, Qt.AlignmentFlag.AlignVCenter)
+        db_dir_layout.addWidget(open_dir_btn, 0, Qt.AlignmentFlag.AlignVCenter)
         form.addRow("数据存放路径：", db_dir_widget)
 
         self.prorate_cb = QCheckBox("平均时长按任务实际存在时段折算")
@@ -2221,6 +2320,7 @@ class SettingsDialog(QDialog):
             "添加桌面快捷方式"
         )
         self.shortcut_btn.setIconSize(QSize(16, 16))
+        self.shortcut_btn.setFixedHeight(40)
         self.shortcut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.shortcut_btn.clicked.connect(self.create_desktop_shortcut)
 
@@ -2242,12 +2342,18 @@ class SettingsDialog(QDialog):
         layout.addLayout(form)
         layout.addStretch(1)
 
-        btns = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
-        )
-        localize_dialog_buttons(btns)
-        btns.accepted.connect(self.accept)
-        btns.rejected.connect(self.reject)
+        self._pending_accept = False
+
+        btns = QDialogButtonBox()
+        self.cancel_btn = btns.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
+        self.ok_btn = LoadingButton("确定")
+        btns.addButton(self.ok_btn, QDialogButtonBox.ButtonRole.AcceptRole)
+
+        apply_dialog_primary_button_style(self.ok_btn)
+        apply_dialog_secondary_button_style(self.cancel_btn)
+
+        self.ok_btn.clicked.connect(self.accept)
+        self.cancel_btn.clicked.connect(self.reject)
         layout.addWidget(btns)
 
         self.setStyleSheet(theme_qss())
@@ -2389,22 +2495,40 @@ class SettingsDialog(QDialog):
             )
 
     def accept(self):
-        self.selected_db_dir = (
-            self.db_dir_edit.text().strip()
-            or os.path.dirname(os.path.abspath(self.db.path))
-        )
-        self.db.set_setting("idle_threshold_min", str(self.idle_spin.value()))
-        self.db.set_setting("close_behavior", self.close_combo.currentData())
-        enabled = self.autostart_cb.isChecked()
-        self.db.set_setting("autostart", "1" if enabled else "0")
-        set_autostart(enabled)
+        if self._pending_accept:
+            return
+        self._pending_accept = True
+        self.ok_btn.set_loading(True)
+        self.cancel_btn.setEnabled(False)
+        QApplication.processEvents()
+        QTimer.singleShot(0, self._do_accept)
 
-        self.db.set_setting("week_start", self.week_combo.currentData())
-        self.db.set_setting("card_scroll_interval", str(self.scroll_spin.value()))
-        self.db.set_setting("log_retention_days", str(self.log_days_spin.value()))
-        self.db.set_setting("avg_prorate", "1" if self.prorate_cb.isChecked() else "0")
-        self.db.set_setting("tray_notify", "1" if self.tray_notify_cb.isChecked() else "0")
-        cleanup_old_logs(self.db)
+    def _do_accept(self):
+        try:
+            self.selected_db_dir = (
+                    self.db_dir_edit.text().strip()
+                    or os.path.dirname(os.path.abspath(self.db.path))
+            )
+            self.db.set_setting("idle_threshold_min", str(self.idle_spin.value()))
+            self.db.set_setting("close_behavior", self.close_combo.currentData())
+            enabled = self.autostart_cb.isChecked()
+            self.db.set_setting("autostart", "1" if enabled else "0")
+            set_autostart(enabled)
+
+            self.db.set_setting("week_start", self.week_combo.currentData())
+            self.db.set_setting("card_scroll_interval", str(self.scroll_spin.value()))
+            self.db.set_setting("log_retention_days", str(self.log_days_spin.value()))
+            self.db.set_setting("avg_prorate", "1" if self.prorate_cb.isChecked() else "0")
+            cleanup_old_logs(self.db)
+        except Exception as e:
+            self._pending_accept = False
+            self.ok_btn.set_loading(False)
+            self.cancel_btn.setEnabled(True)
+            show_message(self, "错误", f"保存设置失败：{e}", QMessageBox.Icon.Critical)
+            return
+
+        self._pending_accept = False
+        self.ok_btn.set_loading(False)
         super().accept()
 
 
@@ -2684,6 +2808,105 @@ def format_log_detail(detail: str, p) -> str:
     return detail
 
 
+class SpinnerWidget(QWidget):
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._angle = 0
+        self.setFixedSize(18, 18)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self.setStyleSheet("background: transparent; border: none;")
+        self._timer = QTimer(self)
+        self._timer.setInterval(30)
+        self._timer.timeout.connect(self._tick)
+
+    def start(self):
+        self._angle = 0
+        self._timer.start()
+        self.show()
+        self.raise_()
+
+    def stop(self):
+        self._timer.stop()
+        self.hide()
+
+    def _tick(self):
+        self._angle = (self._angle - 12) % 360
+        self.update()
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+        t = theme()
+        rect = QRectF(3, 3, self.width() - 6, self.height() - 6)
+
+        # 底环
+        track = QColor(t["panel_border"])
+        track.setAlpha(140)
+        pen_track = QPen(track)
+        pen_track.setWidthF(2.2)
+        pen_track.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen_track)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawEllipse(rect)
+
+        # 旋转弧
+        arc_color = QColor(t["text_strong"])
+        pen_arc = QPen(arc_color)
+        pen_arc.setWidthF(2.4)
+        pen_arc.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen_arc)
+        # drawArc 角度单位 1/16 度，逆时针为正
+        p.drawArc(rect, int(self._angle * 16), int(240 * 16))
+
+        p.end()
+
+
+class LoadingButton(QPushButton):
+    """带 loading 状态的按钮：禁用、隐藏文字/图标并居中显示旋转圆弧。"""
+
+    def __init__(self, text="", parent=None):
+        super().__init__(text, parent)
+        self._loading = False
+        self._saved_text = ""
+        self._saved_icon = QIcon()
+
+        self._spinner = SpinnerWidget(self)
+        self._spinner.hide()
+
+    def is_loading(self) -> bool:
+        return self._loading
+
+    def set_loading(self, loading: bool):
+        if loading == self._loading:
+            return
+        self._loading = loading
+        if loading:
+            self._saved_text = self.text()
+            self._saved_icon = self.icon()
+            self.setText("")
+            self.setIcon(QIcon())
+            self.setEnabled(False)
+            self._center_spinner()
+            self._spinner.start()
+        else:
+            self._spinner.stop()
+            self.setText(self._saved_text)
+            self.setIcon(self._saved_icon)
+            self.setEnabled(True)
+
+    def _center_spinner(self):
+        w = self._spinner.width()
+        h = self._spinner.height()
+        x = max(0, (self.width() - w) // 2)
+        y = max(0, (self.height() - h) // 2)
+        self._spinner.setGeometry(x, y, w, h)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._center_spinner()
+
+
 class ProcFilterChip(QFrame):
     clicked = Signal()
 
@@ -2901,6 +3124,9 @@ class AllLogsDialog(QDialog):
         root.addLayout(top)
 
         self.list = QListWidget()
+        self.list.setCursor(Qt.CursorShape.ArrowCursor)
+        if self.list.viewport() is not None:
+            self.list.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         self.list.setStyleSheet(f"""
@@ -3374,6 +3600,9 @@ class LogWidget(QFrame):
         self.list = QListWidget()
         self.list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
         self.list.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self.list.setCursor(Qt.CursorShape.ArrowCursor)
+        if self.list.viewport() is not None:
+            self.list.viewport().setCursor(Qt.CursorShape.ArrowCursor)
         self.list.setStyleSheet(f"""
             QListWidget {{
                 background: transparent;
@@ -4613,6 +4842,19 @@ class DiaryWidget(QFrame):
         if not defer_loading:
             self.load_more()
 
+    def refresh_day(self, date_str: str):
+        try:
+            d = datetime.strptime(date_str, "%Y-%m-%d").date()
+        except Exception:
+            return
+        frame = self.day_widgets.get(d)
+        if frame is None:
+            return
+        try:
+            self._update_day_rows(frame, d)
+        except RuntimeError:
+            return
+
     def apply_theme_sync(self):
         t = theme()
         self.setStyleSheet(f"""
@@ -4970,13 +5212,13 @@ class DiaryWidget(QFrame):
         dlg = MarkdownEditorDialog(f"记录 - {proc['name']} - {date_str}", content or "", self)
         if dlg.exec() == QDialog.DialogCode.Accepted:
             self.db.set_diary(self.task_id, proc["id"], date_str, dlg.text())
-            self.refresh_loaded()
+            self.refresh_day(date_str)
 
     def delete_record(self, proc, date_str: str):
         if not confirm(self, "删除记录", f"确定删除 {proc['name']} 在 {date_str} 的记录吗？"):
             return
         self.db.delete_diary(self.task_id, proc["id"], date_str)
-        self.refresh_loaded()
+        self.refresh_day(date_str)
 
     def apply_theme(self):
         t = theme()
@@ -5098,6 +5340,7 @@ class TaskPage(QWidget):
         self._legend_proc_ids: List[int] = []
         self._last_sig = None
         self._theme_dirty = False
+        self._settings_dirty = False
 
         root = QVBoxLayout(self)
         root.setContentsMargins(8, 8, 8, 8)
@@ -7192,7 +7435,8 @@ class HoverComboBox(QComboBox):
 class HoverCursorFilter(QObject):
     def eventFilter(self, obj, event):
         et = event.type()
-        if et in (QEvent.Type.Polish, QEvent.Type.Show):
+
+        if et in (QEvent.Type.Polish, QEvent.Type.Show, QEvent.Type.EnabledChange):
             try:
                 if isinstance(obj, QComboBox):
                     obj.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -7201,6 +7445,7 @@ class HoverCursorFilter(QObject):
                     obj.view().setCursor(Qt.CursorShape.PointingHandCursor)
                     if obj.view().viewport() is not None:
                         obj.view().viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+
                 elif isinstance(obj, QAbstractItemView):
                     obj.setMouseTracking(True)
                     obj.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
@@ -7208,13 +7453,78 @@ class HoverCursorFilter(QObject):
                     if vp is not None:
                         vp.setMouseTracking(True)
                         vp.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
-                        vp.setCursor(Qt.CursorShape.PointingHandCursor)
+                        vp.unsetCursor()
+                    obj.unsetCursor()
+
+                elif isinstance(obj, QMenu):
                     obj.setCursor(Qt.CursorShape.PointingHandCursor)
+
+                elif isinstance(obj, QPushButton):
+                    if obj.isEnabled():
+                        obj.setCursor(Qt.CursorShape.PointingHandCursor)
+                    else:
+                        obj.unsetCursor()
+
                 elif isinstance(obj, QTabBar):
                     obj.setMouseTracking(True)
                     obj.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+
                 elif isinstance(obj, (QCheckBox, QRadioButton, QToolButton)):
-                    obj.setCursor(Qt.CursorShape.PointingHandCursor)
+                    if obj.isEnabled():
+                        obj.setCursor(Qt.CursorShape.PointingHandCursor)
+                    else:
+                        obj.unsetCursor()
+            except Exception:
+                pass
+
+        elif et in (QEvent.Type.MouseMove, QEvent.Type.HoverMove):
+            try:
+                view = None
+                if isinstance(obj, QAbstractItemView):
+                    view = obj
+                else:
+                    p = obj.parentWidget() if hasattr(obj, "parentWidget") else None
+                    if isinstance(p, QAbstractItemView):
+                        view = p
+
+                if view is not None:
+                    if view.selectionMode() == QAbstractItemView.SelectionMode.NoSelection:
+                        view.unsetCursor()
+                        if view.viewport() is not None:
+                            view.viewport().unsetCursor()
+                        return super().eventFilter(obj, event)
+
+                    pos = event.position().toPoint() if hasattr(event, "position") else event.pos()
+                    if not isinstance(obj, QAbstractItemView):
+                        # 事件发生在 viewport 上，pos 相对 viewport，indexAt 需要 viewport 坐标
+                        pass
+
+                    idx = view.indexAt(pos)
+                    if idx.isValid():
+                        view.setCursor(Qt.CursorShape.PointingHandCursor)
+                        if view.viewport() is not None:
+                            view.viewport().setCursor(Qt.CursorShape.PointingHandCursor)
+                    else:
+                        view.unsetCursor()
+                        if view.viewport() is not None:
+                            view.viewport().unsetCursor()
+
+            except Exception:
+                pass
+
+        elif et == QEvent.Type.Leave:
+            try:
+                view = None
+                if isinstance(obj, QAbstractItemView):
+                    view = obj
+                else:
+                    p = obj.parentWidget() if hasattr(obj, "parentWidget") else None
+                    if isinstance(p, QAbstractItemView):
+                        view = p
+                if view is not None:
+                    view.unsetCursor()
+                    if view.viewport() is not None:
+                        view.viewport().unsetCursor()
             except Exception:
                 pass
 
@@ -8055,6 +8365,12 @@ class MainWindow(QMainWindow):
         self.update_tab_button_colors()
         w = self.tab_widget.widget(index)
         if isinstance(w, TaskPage):
+            if getattr(w, "_settings_dirty", False):
+                w._settings_dirty = False
+                try:
+                    w.reload_settings()
+                except Exception:
+                    pass
             if getattr(w, "_theme_dirty", False):
                 w.apply_theme_sync()
                 w._theme_dirty = False
@@ -8214,16 +8530,64 @@ class MainWindow(QMainWindow):
 
     def new_task(self):
         dlg = TaskDialog(self.db, None, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.load_tasks(select_id=dlg.task_id)
+        dlg.on_after_save = self._on_task_saved
+        dlg.exec()
 
     def edit_task(self, task_id: int):
         task = self.db.get_task(task_id)
         if not task:
             return
         dlg = TaskDialog(self.db, task, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            self.load_tasks(select_id=task_id)
+        dlg.on_after_save = self._on_task_saved
+        dlg.exec()
+
+    def _on_task_saved(self, task_id: int):
+        task = self.db.get_task(task_id)
+        if not task:
+            return
+
+        old_page = self.pages.pop(task_id, None)
+        old_btn = self.tab_menu_buttons.pop(task_id, None)
+        if old_page is not None:
+            idx = self.tab_widget.indexOf(old_page)
+            if idx >= 0:
+                self.tab_widget.removeTab(idx)
+            old_page.deleteLater()
+        if old_btn is not None:
+            old_btn.deleteLater()
+
+        self.stack.setCurrentWidget(self.tab_widget)
+        page = TaskPage(self.db, task_id, self, defer_loading=True)
+        self.pages[task_id] = page
+        idx = self.tab_widget.addTab(page, task["name"])
+        btn = QPushButton("...")
+        btn.setFixedSize(30, 22)
+        btn.setStyleSheet(
+            "QPushButton{border:none;background:transparent;font-weight:bold;color:#1f3a68;}"
+        )
+        btn.clicked.connect(lambda checked=False, tid=task_id: self.show_tab_menu(tid))
+        self.tab_widget.tabBar().setTabButton(idx, QTabBar.ButtonPosition.RightSide, btn)
+        self.tab_menu_buttons[task_id] = btn
+        self.tab_widget.setCurrentWidget(page)
+        self.update_tab_button_colors()
+        self.worker_manager.sync(list(self.db.get_tasks()))
+
+        QTimer.singleShot(0, lambda p=page: self._load_task_page_light(p))
+
+    def _load_task_page_light(self, page):
+        try:
+            if page.isVisible():
+                page.load_light()
+        except Exception:
+            pass
+        QTimer.singleShot(0, lambda p=page: self._load_task_page_heavy(p))
+
+    def _load_task_page_heavy(self, page):
+        try:
+            if page.isVisible():
+                page.load_heavy(restore_state=True)
+        except Exception:
+            pass
 
     def delete_task(self, task_id: int):
         task = self.db.get_task(task_id)
@@ -8233,7 +8597,25 @@ class MainWindow(QMainWindow):
             return
         self.worker_manager.stop_worker(task_id)
         self.db.delete_task(task_id)
-        self.load_tasks()
+        self._remove_task_page(task_id)
+
+    def _remove_task_page(self, task_id: int):
+        old_page = self.pages.pop(task_id, None)
+        old_btn = self.tab_menu_buttons.pop(task_id, None)
+        if old_page is not None:
+            idx = self.tab_widget.indexOf(old_page)
+            if idx >= 0:
+                self.tab_widget.removeTab(idx)
+            old_page.deleteLater()
+        if old_btn is not None:
+            old_btn.deleteLater()
+
+        if self.tab_widget.count() == 0:
+            self.stack.setCurrentWidget(self.welcome)
+            self.worker_manager.sync([])
+        else:
+            self.update_tab_button_colors()
+            self.worker_manager.sync(list(self.db.get_tasks()))
 
     def move_task(self, task_id: int, action: str):
         self.db.move_task(task_id, action)
@@ -8241,14 +8623,23 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         dlg = SettingsDialog(self.db, self)
-        if dlg.exec() == QDialog.DialogCode.Accepted:
-            for page in self.pages.values():
-                page.reload_settings()
+        if dlg.exec() != QDialog.DialogCode.Accepted:
+            return
 
-            new_dir = getattr(dlg, "selected_db_dir", None)
-            current_dir = os.path.dirname(os.path.abspath(self.db.path))
-            if new_dir and os.path.abspath(new_dir) != os.path.abspath(current_dir):
-                self.handle_db_location_change(new_dir)
+        cur = self.tab_widget.currentWidget()
+        for page in self.pages.values():
+            if page is cur:
+                try:
+                    page.reload_settings()
+                except Exception:
+                    pass
+            else:
+                page._settings_dirty = True
+
+        new_dir = getattr(dlg, "selected_db_dir", None)
+        current_dir = os.path.dirname(os.path.abspath(self.db.path))
+        if new_dir and os.path.abspath(new_dir) != os.path.abspath(current_dir):
+            self.handle_db_location_change(new_dir)
 
     def get_last_task_id(self):
         raw = self.db.get_setting("ui_state_global", "")
