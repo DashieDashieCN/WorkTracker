@@ -4671,6 +4671,20 @@ class CollapsibleMarkdownPreview(QWidget):
 
         self.setMinimumHeight(40)
 
+    def set_content(self, content: str):
+        self.content = content or ""
+        self.browser.setMarkdown(self.content)
+        doc = self.browser.document()
+        doc.setDocumentMargin(4)
+        self.browser.setDocument(doc)
+        self._last_width = -1
+        self.expanded = False
+        self.overlay.setVisible(False)
+        self.show_all_btn.setVisible(False)
+        self.collapse_btn.setVisible(False)
+        self._update_layout(force=True)
+        self.updateGeometry()
+
     def apply_theme_sync(self):
         t = theme()
         self.browser.setStyleSheet(
@@ -4951,7 +4965,20 @@ class DiaryWidget(QFrame):
         self.container.update()
 
     def initial_load(self):
-        self.load_more()
+        if not self.loaded_dates:
+            self.load_more()
+        else:
+            self.refresh_loaded_in_place()
+
+    def refresh_loaded_in_place(self):
+        for d in list(self.loaded_dates):
+            frame = self.day_widgets.get(d)
+            if frame is None:
+                continue
+            try:
+                self._update_day_rows(frame, d)
+            except RuntimeError:
+                pass
 
     def on_scroll(self, value):
         sb = self.scroll.verticalScrollBar()
@@ -5136,6 +5163,8 @@ class DiaryWidget(QFrame):
         ds = d.strftime("%Y-%m-%d")
         content = self.db.get_diary(self.task_id, proc["id"], ds)
         box._has_content = bool(content and content.strip())
+        box._diary_content = content or ""
+        box._has_content = bool(content and content.strip())
 
         if content is None or content.strip() == "":
             alert = QLabel()
@@ -5158,15 +5187,15 @@ class DiaryWidget(QFrame):
         else:
             view_btn = LinkTextButton("查看完整记录", "mdi.eye", kind="link")
             view_btn.clicked.connect(
-                lambda checked=False, c=content, title=f"{display_proc_name(proc['name'])} - {ds}":
-                self.view_record(c, title)
+                lambda checked=False, b=box, title=f"{display_proc_name(proc['name'])} - {ds}":
+                self.view_record(getattr(b, "_diary_content", ""), title)
             )
             line.addWidget(view_btn)
 
             edit_btn = LinkTextButton("修改记录", "mdi.pencil", kind="link")
             edit_btn.clicked.connect(
-                lambda checked=False, p=proc, dd=ds, c=content:
-                self.edit_record(p, dd, c)
+                lambda checked=False, b=box, p=proc, dd=ds:
+                self.edit_record(p, dd, getattr(b, "_diary_content", ""))
             )
             line.addWidget(edit_btn)
 
@@ -5208,17 +5237,25 @@ class DiaryWidget(QFrame):
         # 若只是时长变化，不动按钮，避免闪烁。
         ds = d.strftime("%Y-%m-%d")
         content = self.db.get_diary(self.task_id, proc["id"], ds)
-        has_content = bool(content and content.strip())
-        prev_has_content = getattr(box, "_has_content", None)
-
-        if prev_has_content is None:
-            box._has_content = has_content
-            return
+        content = content or ""
+        has_content = bool(content.strip())
+        prev_has_content = getattr(box, "_has_content", False)
+        prev_content = getattr(box, "_diary_content", "")
 
         if prev_has_content == has_content:
+            # 有无记录状态没变；但如果文本内容变了，只更新 Markdown 预览
+            if has_content and content != prev_content:
+                box._diary_content = content
+                preview = getattr(box, "_md_box", None)
+                if preview is not None:
+                    try:
+                        preview.set_content(content)
+                    except RuntimeError:
+                        pass
             return
 
         box._has_content = has_content
+        box._diary_content = content
 
         frame = box.parentWidget()
         if frame is None or not hasattr(frame, "_rows_layout"):
