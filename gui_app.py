@@ -5539,9 +5539,36 @@ class TaskPage(QWidget):
         if self._card_auto_scroll:
             self._card_timer.start()
 
-        if not defer_loading:
+        self._page_skeleton = None
+
+        if defer_loading:
+            self._page_skeleton = SkeletonPage(self)
+            self._page_skeleton.setGeometry(self.rect())
+            self._page_skeleton.start()
+            self._page_skeleton.raise_()
+        else:
             self.load_light()
             self.load_heavy(restore_state=True)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        sk = getattr(self, "_page_skeleton", None)
+        if sk is not None:
+            try:
+                sk.setGeometry(self.rect())
+            except RuntimeError:
+                pass
+
+    def hide_page_skeleton(self):
+        sk = getattr(self, "_page_skeleton", None)
+        if sk is not None:
+            try:
+                sk.stop()
+                sk.hide()
+                sk.deleteLater()
+            except RuntimeError:
+                pass
+            self._page_skeleton = None
 
     def load_light(self):
         try:
@@ -5555,23 +5582,26 @@ class TaskPage(QWidget):
 
     def load_heavy(self, restore_state: bool = False):
         try:
-            self.log.initial_load()
-        except Exception:
-            pass
-        try:
-            self.diary.initial_load()
-        except Exception:
-            pass
-        try:
-            self.update_chart()
-        except Exception:
-            pass
-        if restore_state:
             try:
-                self.load_saved_state()
+                self.log.initial_load()
             except Exception:
                 pass
-        self._data_loaded = True
+            try:
+                self.diary.initial_load()
+            except Exception:
+                pass
+            try:
+                self.update_chart()
+            except Exception:
+                pass
+            if restore_state:
+                try:
+                    self.load_saved_state()
+                except Exception:
+                    pass
+        finally:
+            self._data_loaded = True
+            self.hide_page_skeleton()
 
     def make_card(self, title: str):
         t = theme()
@@ -7043,6 +7073,12 @@ class TaskPage(QWidget):
             self.canvas.draw_idle()
         except Exception:
             pass
+        sk = getattr(self, "_page_skeleton", None)
+        if sk is not None:
+            try:
+                sk.update()
+            except RuntimeError:
+                pass
 
     def apply_theme_heavy(self):
         """重型/延迟部分：图表重绘、Markdown 重布局等。"""
