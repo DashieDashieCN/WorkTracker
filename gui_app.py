@@ -1226,8 +1226,7 @@ def make_wrap_text(s: str) -> str:
 def apply_dialog_primary_button_style(btn: QPushButton):
     t = theme()
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setFixedHeight(36)
-    btn.setMinimumWidth(92)
+    btn.setFixedSize(100, 36)
     btn.setStyleSheet(f"""
         QPushButton {{
             background: {t['accent']};
@@ -1257,8 +1256,7 @@ def apply_dialog_primary_button_style(btn: QPushButton):
 def apply_dialog_secondary_button_style(btn: QPushButton):
     t = theme()
     btn.setCursor(Qt.CursorShape.PointingHandCursor)
-    btn.setFixedHeight(36)
-    btn.setMinimumWidth(92)
+    btn.setFixedSize(100, 36)
     btn.setStyleSheet(f"""
         QPushButton {{
             background: {t['card_bg']};
@@ -1303,6 +1301,7 @@ def localize_dialog_buttons(btns: QDialogButtonBox):
             b.setMinimumWidth(max(72, fm.horizontalAdvance(text) + 36))
             b.setMinimumHeight(max(30, fm.height() + 10))
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        b.setFixedSize(100, 36)
 
 def align_message_box_checkbox_right(msg: QMessageBox, right_padding: int = 18):
     cb = msg.checkBox()
@@ -1672,6 +1671,23 @@ class ProcessSelectDialog(QDialog):
         top.addWidget(self.file_btn)
         layout.addLayout(top)
 
+        self.refresh_btn = QPushButton(ic("mdi.refresh", th["text"]), "刷新")
+        self.refresh_btn.setIconSize(QSize(16, 16))
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {th['card_bg']};
+                color: {th['text']};
+                border: 1px solid {th['border']};
+                border-radius: 6px;
+                padding: 5px 12px;
+                outline: none;
+            }}
+            QPushButton:hover {{ background: {th['tab_hover']}; }}
+        """)
+        self.refresh_btn.clicked.connect(self.reload_processes)
+        top.addWidget(self.refresh_btn)
+
         self.table = QTableWidget(0, 2)
         self.table.setHorizontalHeaderLabels(["进程名", "地址"])
         self.table.verticalHeader().setVisible(False)
@@ -1726,12 +1742,19 @@ class ProcessSelectDialog(QDialog):
         btns.rejected.connect(self.reject)
         layout.addWidget(btns)
 
+        QTimer.singleShot(0, lambda box=btns: [
+            b.setFixedSize(100, 36) for b in box.buttons()
+        ])
+
         self.items = []
         self.load_processes()
         self.search.textChanged.connect(self.filter_list)
         self.table.itemSelectionChanged.connect(self.on_select)
 
         self.setStyleSheet(theme_qss())
+
+    def reload_processes(self):
+        self.load_processes()
 
     def choose_file(self):
         start_dir = os.path.join(os.path.expanduser("~"), "Desktop")
@@ -1800,7 +1823,7 @@ class ProcessSelectDialog(QDialog):
                 continue
         arr.sort(key=lambda x: x[0].lower())
         self.items = arr
-        self.filter_list("")
+        self.filter_list(self.search.text())
 
     def filter_list(self, text: str = ""):
         text = (text or "").strip().lower()
@@ -2208,7 +2231,6 @@ class SettingsDialog(QDialog):
             QPushButton {{
                 font-size: 14px;
                 padding: 0 12px;
-                min-width: 76px;
             }}
         """)
 
@@ -5113,6 +5135,7 @@ class DiaryWidget(QFrame):
 
         ds = d.strftime("%Y-%m-%d")
         content = self.db.get_diary(self.task_id, proc["id"], ds)
+        box._has_content = bool(content and content.strip())
 
         if content is None or content.strip() == "":
             alert = QLabel()
@@ -5187,8 +5210,14 @@ class DiaryWidget(QFrame):
         content = self.db.get_diary(self.task_id, proc["id"], ds)
         has_content = bool(content and content.strip())
         prev_has_content = getattr(box, "_has_content", None)
-        if prev_has_content is not None and prev_has_content == has_content:
+
+        if prev_has_content is None:
+            box._has_content = has_content
             return
+
+        if prev_has_content == has_content:
+            return
+
         box._has_content = has_content
 
         frame = box.parentWidget()
@@ -5340,6 +5369,7 @@ class TaskPage(QWidget):
         self._legend_proc_ids: List[int] = []
         self._last_sig = None
         self._theme_dirty = False
+        self._data_loaded = not defer_loading
         self._settings_dirty = False
 
         root = QVBoxLayout(self)
@@ -5504,6 +5534,7 @@ class TaskPage(QWidget):
                 self.load_saved_state()
             except Exception:
                 pass
+        self._data_loaded = True
 
     def make_card(self, title: str):
         t = theme()
@@ -6792,9 +6823,8 @@ class TaskPage(QWidget):
         self.diary.force_relayout()
         self.log.force_relayout()
         try:
-            if self.canvas.width() >= 60 and self.canvas.height() >= 60:
-                self._last_sig = None
-                self.update_chart()
+            self.canvas.updateGeometry()
+            QTimer.singleShot(60, self._safe_update_chart_after_restore)
         except Exception:
             pass
         try:
@@ -6804,6 +6834,17 @@ class TaskPage(QWidget):
         except Exception:
             pass
         self.update()
+
+    def _safe_update_chart_after_restore(self):
+        try:
+            if not is_window_ui_active(self.window()):
+                return
+            if self.canvas.width() < 60 or self.canvas.height() < 60:
+                return
+            self._last_sig = None
+            self.update_chart()
+        except RuntimeError:
+            return
 
     def save_ui_state(self):
         state = {
@@ -8146,6 +8187,13 @@ class MainWindow(QMainWindow):
 
         self.setStyleSheet(theme_qss())
 
+    def _deferred_load_task_page(self, page):
+        try:
+            if isinstance(page, TaskPage) and not page._data_loaded:
+                page.load_heavy(restore_state=True)
+        except RuntimeError:
+            return
+
     def showEvent(self, event):
         super().showEvent(event)
         QTimer.singleShot(0, self._on_window_restored)
@@ -8333,7 +8381,10 @@ class MainWindow(QMainWindow):
     def _restore_ui_now(self):
         if not is_window_ui_active(self):
             return
+        if self.stack.currentWidget() is self.skeleton_page:
+            return
         self.force_relayout_and_refresh_current()
+        QTimer.singleShot(120, self.force_relayout_and_refresh_current)
 
     def force_relayout_and_refresh_current(self):
         try:
@@ -8356,6 +8407,7 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         QTimer.singleShot(0, self._on_window_restored)
+        QTimer.singleShot(80, self._on_window_restored)
 
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
@@ -8365,6 +8417,12 @@ class MainWindow(QMainWindow):
         self.update_tab_button_colors()
         w = self.tab_widget.widget(index)
         if isinstance(w, TaskPage):
+            if not getattr(w, "_data_loaded", True):
+                try:
+                    w.load_light()
+                except Exception:
+                    pass
+                QTimer.singleShot(0, lambda p=w: self._deferred_load_task_page(p))
             if getattr(w, "_settings_dirty", False):
                 w._settings_dirty = False
                 try:
