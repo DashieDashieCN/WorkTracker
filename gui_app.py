@@ -4873,6 +4873,7 @@ class DiaryWidget(QFrame):
         self.next_date = date.today()
         self.loaded_dates: List[date] = []
         self.day_widgets: Dict[date, QWidget] = {}
+        self._history_loaded = False
 
         self.scroll.verticalScrollBar().valueChanged.connect(self.on_scroll)
         if not defer_loading:
@@ -4965,9 +4966,13 @@ class DiaryWidget(QFrame):
         self.container.update()
 
     def initial_load(self):
-        if not self.loaded_dates:
+        if not self._history_loaded or not self.loaded_dates:
             self.load_more()
+            if date.today() not in self.day_widgets:
+                self.refresh_today()
         else:
+            if date.today() not in self.day_widgets:
+                self.refresh_today()
             self.refresh_loaded_in_place()
 
     def refresh_loaded_in_place(self):
@@ -4987,6 +4992,7 @@ class DiaryWidget(QFrame):
 
     def load_more(self):
         if self.next_date < self.task_created_date:
+            self._history_loaded = True
             return
         added = 0
         while added < 10 and self.next_date >= self.task_created_date:
@@ -4997,6 +5003,7 @@ class DiaryWidget(QFrame):
             self.loaded_dates.append(d)
             self.next_date -= timedelta(days=1)
             added += 1
+        self._history_loaded = True
 
     def refresh_loaded(self):
         while self.vbox.count():
@@ -5014,6 +5021,9 @@ class DiaryWidget(QFrame):
         today = date.today()
         frame = self.day_widgets.get(today)
         if frame is None:
+            if not self.loaded_dates:
+                self.load_more()
+                return
             frame = self.build_day(today)
             self.day_widgets[today] = frame
             self.vbox.insertWidget(0, frame)
@@ -6303,21 +6313,47 @@ class TaskPage(QWidget):
                     visual_h = rect.get_height()
                     height_px = (dh / ylim_top) * axes_h_px
 
-                    text_obj = None
-                    if bar_px >= 22 and height_px >= 20 and n_cols <= 60:
-                        text_obj = ax.text(
+                    top_txt = f"{v:.2f}" if v < 0.1 else f"{v:.1f}"
+                    text_obj = ax.text(
+                        rect.get_x() + rect.get_width() / 2,
+                        visual_h,
+                        top_txt,
+                        ha="center",
+                        va="top",
+                        fontsize=9,
+                        fontweight="bold",
+                        color="white",
+                        zorder=6,
+                        transform=ax.transData + ScaledTranslation(
+                            0, -4.0 / 72, self.figure.dpi_scale_trans
+                        ),
+                        path_effects=[pe.withStroke(
+                            linewidth=1.4, foreground=color
+                        )],
+                    )
+
+                    fg_text_obj = None
+                    if fgv > 0.0001:
+                        if fgv < 0.005:
+                            fg_txt = "<0.01"
+                        else:
+                            fg_txt = f"{fgv:.2f}" if fgv < 0.1 else f"{fgv:.1f}"
+                        fg_text_obj = ax.text(
                             rect.get_x() + rect.get_width() / 2,
-                            visual_h,
-                            f"{v:.1f}",
+                            0,
+                            fg_txt,
                             ha="center",
-                            va="top",
-                            fontsize=10,
+                            va="bottom",
+                            fontsize=9,
                             fontweight="bold",
                             color="white",
-                            zorder=6,
+                            zorder=7,
                             transform=ax.transData + ScaledTranslation(
-                                0, -4.5 / 72, self.figure.dpi_scale_trans
+                                0, 3.0 / 72, self.figure.dpi_scale_trans
                             ),
+                            path_effects=[pe.withStroke(
+                                linewidth=1.4, foreground=dark_color
+                            )],
                         )
 
                     rec = {
@@ -6327,7 +6363,8 @@ class TaskPage(QWidget):
                         "color": color,
                         "fg_color": dark_color,
                         "text": text_obj,
-                        "needs_hover": text_obj is None,
+                        "fg_text": fg_text_obj,
+                        "needs_hover": False,
                     }
                     if fg_bars and fgh > 0.0000001:
                         rec["fg_rect"] = fg_bars[i]
@@ -6478,30 +6515,107 @@ class TaskPage(QWidget):
             return
 
         any_hidden = False
+        gap_px = 4.0
+
         for rec in self._bar_records:
+            rect = rec["rect"]
             text = rec.get("text")
-            if text is None:
-                continue
+            fg_text = rec.get("fg_text")
+            fg_val = rec.get("fg_value", 0.0)
+
             try:
-                rect_bbox = rec["rect"].get_window_extent(renderer)
-                txt_bbox = text.get_window_extent(renderer)
+                rect_bbox = rect.get_window_extent(renderer)
             except Exception:
-                text.set_visible(False)
-                rec["needs_hover"] = True
-                any_hidden = True
-                continue
+                rect_bbox = None
 
-            too_narrow = txt_bbox.width + 5 > rect_bbox.width
-            too_short = txt_bbox.height + 7 > rect_bbox.height
-            outside_vert = (txt_bbox.y1 > rect_bbox.y1 - 1.0) or (txt_bbox.y0 < rect_bbox.y0 + 1.5)
+            top_hidden = False
+            fg_hidden = False
+            txt_bbox = None
 
-            if too_narrow or too_short or outside_vert:
+            # 顶部总时长
+            if text is not None and rect_bbox is not None:
+                try:
+                    txt_bbox = text.get_window_extent(renderer)
+                except Exception:
+                    txt_bbox = None
+
+                if txt_bbox is None:
+                    text.set_visible(False)
+                    top_hidden = True
+                else:
+                    too_narrow = txt_bbox.width + 4 > rect_bbox.width
+                    too_short = txt_bbox.height + 6 > rect_bbox.height
+                    outside_vert = (
+                            txt_bbox.y1 > rect_bbox.y1 - 0.5
+                            or txt_bbox.y0 < rect_bbox.y0 + 1.0
+                    )
+                    if too_narrow or too_short or outside_vert:
+                        text.set_visible(False)
+                        top_hidden = True
+                    else:
+                        text.set_visible(True)
+            elif text is not None:
                 text.set_visible(False)
-                rec["needs_hover"] = True
-                any_hidden = True
+                top_hidden = True
+
+            # 底部前台时长
+            if fg_val > 0.0001:
+                if fg_text is None or rect_bbox is None:
+                    if fg_text is not None:
+                        fg_text.set_visible(False)
+                    fg_hidden = True
+                else:
+                    try:
+                        fgtxt_bbox = fg_text.get_window_extent(renderer)
+                    except Exception:
+                        fgtxt_bbox = None
+
+                    fg_rect = rec.get("fg_rect")
+                    fg_bbox = None
+                    if fg_rect is not None:
+                        try:
+                            fg_bbox = fg_rect.get_window_extent(renderer)
+                        except Exception:
+                            fg_bbox = None
+
+                    if fgtxt_bbox is None or fg_bbox is None:
+                        fg_text.set_visible(False)
+                        fg_hidden = True
+                    else:
+                        too_narrow = fgtxt_bbox.width + 4 > rect_bbox.width
+                        too_short_fg = fgtxt_bbox.height + 4 > fg_bbox.height
+                        too_short_rect = fgtxt_bbox.height + 4 > rect_bbox.height
+                        outside_vert = (
+                                fgtxt_bbox.y0 < rect_bbox.y0 - 0.5
+                                or fgtxt_bbox.y1 > rect_bbox.y1 + 0.5
+                        )
+
+                        overlap_top = False
+                        if txt_bbox is not None and not top_hidden:
+                            avail_h = rect_bbox.height - txt_bbox.height - gap_px
+                            if avail_h < fgtxt_bbox.height:
+                                overlap_top = True
+                            if fgtxt_bbox.y1 > txt_bbox.y0 - gap_px:
+                                overlap_top = True
+
+                        if (
+                                too_narrow
+                                or too_short_fg
+                                or too_short_rect
+                                or outside_vert
+                                or overlap_top
+                        ):
+                            fg_text.set_visible(False)
+                            fg_hidden = True
+                        else:
+                            fg_text.set_visible(True)
             else:
-                text.set_visible(True)
-                rec["needs_hover"] = False
+                if fg_text is not None:
+                    fg_text.set_visible(False)
+
+            rec["needs_hover"] = bool(top_hidden or fg_hidden)
+            if rec["needs_hover"]:
+                any_hidden = True
 
         if any_hidden:
             self.canvas.draw_idle()
@@ -6517,7 +6631,7 @@ class TaskPage(QWidget):
         span = ylim[1] - ylim[0]
         y = y0 + h + span * 0.045
         va = "bottom"
-        if y > ylim[1] - span * 0.08:
+        if y > ylim[1] - span * 0.16:
             y = y0 + h - span * 0.025
             va = "top"
 
@@ -6525,7 +6639,10 @@ class TaskPage(QWidget):
         txt_val = f"{v:.2f}" if v < 0.1 else f"{v:.1f}"
         fgv = rec.get("fg_value", 0)
         if fgv > 0.0001:
-            fg_txt = f"{fgv:.2f}" if fgv < 0.1 else f"{fgv:.1f}"
+            if fgv < 0.005:
+                fg_txt = "<0.01"
+            else:
+                fg_txt = f"{fgv:.2f}" if fgv < 0.1 else f"{fgv:.1f}"
             label = f"{txt_val}h\n前台 {fg_txt}h"
         else:
             label = f"{txt_val}h"
@@ -6901,6 +7018,45 @@ class TaskPage(QWidget):
         except Exception:
             pass
         self.update()
+        self.force_full_repaint()
+
+    def force_full_repaint(self):
+        try:
+            for w in self.findChildren(QWidget):
+                try:
+                    w.updateGeometry()
+                    w.update()
+                except RuntimeError:
+                    pass
+            for lay in (
+                self.layout(),
+                self.todo.layout(),
+                self.diary.vbox,
+                self.log.proc_layout,
+                self.legend_layout,
+            ):
+                if lay is not None:
+                    try:
+                        lay.invalidate()
+                        lay.activate()
+                    except Exception:
+                        pass
+            try:
+                self.todo.scroll_content.adjustSize()
+                self.diary.container.adjustSize()
+                self.log.proc_widget.adjustSize()
+                self.legend_widget.adjustSize()
+            except Exception:
+                pass
+            try:
+                self.canvas.updateGeometry()
+                QTimer.singleShot(0, self._safe_update_chart_after_restore)
+            except Exception:
+                pass
+            self.updateGeometry()
+            self.update()
+        except Exception:
+            pass
 
     def _safe_update_chart_after_restore(self):
         try:
@@ -8260,6 +8416,72 @@ class MainWindow(QMainWindow):
 
         self.setStyleSheet(theme_qss())
 
+    def event(self, event):
+        et = event.type()
+        if et in (
+            QEvent.Type.WindowActivate,
+            QEvent.Type.Expose,
+            QEvent.Type.Show,
+        ):
+            QTimer.singleShot(0, self._schedule_global_relayout)
+            QTimer.singleShot(200, self._force_resize_nudge)
+        return super().event(event)
+
+    def force_global_relayout(self):
+        try:
+            if not self.isVisible() or self.isMinimized():
+                return
+            self.start_ui_timers()
+            self.force_relayout_and_refresh_current()
+
+            cw = self.centralWidget()
+            if cw is not None:
+                for w in cw.findChildren(QWidget):
+                    try:
+                        w.updateGeometry()
+                        w.update()
+                    except RuntimeError:
+                        pass
+                for lay in (
+                    cw.layout(),
+                    self.layout(),
+                    self.stack.layout(),
+                    self.tab_widget.layout(),
+                    self.tab_widget.currentWidget().layout()
+                    if self.tab_widget.currentWidget() is not None else None,
+                ):
+                    if lay is not None:
+                        try:
+                            lay.invalidate()
+                            lay.activate()
+                        except Exception:
+                            pass
+                cw.updateGeometry()
+                cw.update()
+            self.updateGeometry()
+            self.update()
+        except Exception:
+            pass
+
+    def _schedule_global_relayout(self):
+        if not self.isVisible() or self.isMinimized():
+            return
+        QTimer.singleShot(0, self.force_global_relayout)
+        QTimer.singleShot(120, self.force_global_relayout)
+
+    def _force_resize_nudge(self):
+        """兜底：模拟一次窗口尺寸变化，强制 Qt 走完整 layout pass。"""
+        if not self.isVisible() or self.isMinimized():
+            return
+        try:
+            w = self.width()
+            h = self.height()
+            self.resize(w + 1, h)
+            QTimer.singleShot(0, lambda: self.resize(w, h))
+            QTimer.singleShot(40, lambda: self.resize(w, h))
+        except Exception:
+            pass
+
     def _deferred_load_task_page(self, page):
         try:
             if isinstance(page, TaskPage) and not page._data_loaded:
@@ -8447,17 +8669,17 @@ class MainWindow(QMainWindow):
         if not is_window_ui_active(self):
             return
         self.start_ui_timers()
-        rt = getattr(self, "_restore_timer", None)
-        if rt is not None:
-            rt.start()
+        if hasattr(self, "_restore_timer"):
+            self._restore_timer.start()
+        self._schedule_global_relayout()
 
     def _restore_ui_now(self):
         if not is_window_ui_active(self):
             return
         if self.stack.currentWidget() is self.skeleton_page:
             return
-        self.force_relayout_and_refresh_current()
-        QTimer.singleShot(120, self.force_relayout_and_refresh_current)
+        self._schedule_global_relayout()
+        QTimer.singleShot(160, self._force_resize_nudge)
 
     def force_relayout_and_refresh_current(self):
         try:
