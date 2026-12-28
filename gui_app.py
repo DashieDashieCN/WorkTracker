@@ -8424,7 +8424,6 @@ class MainWindow(QMainWindow):
             QEvent.Type.Show,
         ):
             QTimer.singleShot(0, self._schedule_global_relayout)
-            QTimer.singleShot(200, self._force_resize_nudge)
         return super().event(event)
 
     def force_global_relayout(self):
@@ -8467,18 +8466,20 @@ class MainWindow(QMainWindow):
         if not self.isVisible() or self.isMinimized():
             return
         QTimer.singleShot(0, self.force_global_relayout)
-        QTimer.singleShot(120, self.force_global_relayout)
 
     def _force_resize_nudge(self):
-        """兜底：模拟一次窗口尺寸变化，强制 Qt 走完整 layout pass。"""
+        """只强制内部布局重算，不改变主窗口尺寸。"""
         if not self.isVisible() or self.isMinimized():
             return
         try:
-            w = self.width()
-            h = self.height()
-            self.resize(w + 1, h)
-            QTimer.singleShot(0, lambda: self.resize(w, h))
-            QTimer.singleShot(40, lambda: self.resize(w, h))
+            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
+            cw = self.centralWidget()
+            if cw is not None:
+                cw.updateGeometry()
+                if cw.layout() is not None:
+                    cw.layout().invalidate()
+                    cw.layout().activate()
+            self.update()
         except Exception:
             pass
 
@@ -8679,8 +8680,6 @@ class MainWindow(QMainWindow):
         if self.stack.currentWidget() is self.skeleton_page:
             return
         self._schedule_global_relayout()
-        QTimer.singleShot(160, self._force_resize_nudge)
-
     def force_relayout_and_refresh_current(self):
         try:
             if self.layout() is not None:
@@ -8702,7 +8701,6 @@ class MainWindow(QMainWindow):
         self.raise_()
         self.activateWindow()
         QTimer.singleShot(0, self._on_window_restored)
-        QTimer.singleShot(80, self._on_window_restored)
 
     def on_tray_activated(self, reason):
         if reason == QSystemTrayIcon.ActivationReason.DoubleClick:
