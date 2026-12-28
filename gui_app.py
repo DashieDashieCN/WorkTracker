@@ -8430,6 +8430,7 @@ class MainWindow(QMainWindow):
         try:
             if not self.isVisible() or self.isMinimized():
                 return
+            self._repair_window_mapping()
             self.start_ui_timers()
             self.force_relayout_and_refresh_current()
 
@@ -8666,9 +8667,25 @@ class MainWindow(QMainWindow):
             except Exception:
                 pass
 
+    def _repair_window_mapping(self):
+        """恢复被 Qt 丢失的顶层窗口映射状态。
+
+        最小化到托盘、从后台恢复或被遮挡后，Windows/Qt 偶尔会留下
+        WA_Mapped=False。此时输入事件和业务逻辑仍会执行，但 update()
+        的重绘请求会被丢弃，表现为界面卡死、只有改变窗口大小才刷新。
+        """
+        if not is_window_ui_active(self):
+            return
+        if self.testAttribute(Qt.WidgetAttribute.WA_Mapped):
+            return
+        self.setAttribute(Qt.WidgetAttribute.WA_Mapped, True)
+        # 仅调用 update() 在复现中仍不会刷新，修复后需要同步重绘一次。
+        self.repaint()
+
     def _on_window_restored(self):
         if not is_window_ui_active(self):
             return
+        self._repair_window_mapping()
         self.start_ui_timers()
         if hasattr(self, "_restore_timer"):
             self._restore_timer.start()
@@ -9207,6 +9224,7 @@ class MainWindow(QMainWindow):
     def refresh_current(self):
         if not is_window_ui_active(self):
             return
+        self._repair_window_mapping()
         w = self.tab_widget.currentWidget()
         if isinstance(w, TaskPage):
             w.refresh_top()
