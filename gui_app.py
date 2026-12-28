@@ -7022,32 +7022,6 @@ class TaskPage(QWidget):
 
     def force_full_repaint(self):
         try:
-            for w in self.findChildren(QWidget):
-                try:
-                    w.updateGeometry()
-                    w.update()
-                except RuntimeError:
-                    pass
-            for lay in (
-                self.layout(),
-                self.todo.layout(),
-                self.diary.vbox,
-                self.log.proc_layout,
-                self.legend_layout,
-            ):
-                if lay is not None:
-                    try:
-                        lay.invalidate()
-                        lay.activate()
-                    except Exception:
-                        pass
-            try:
-                self.todo.scroll_content.adjustSize()
-                self.diary.container.adjustSize()
-                self.log.proc_widget.adjustSize()
-                self.legend_widget.adjustSize()
-            except Exception:
-                pass
             try:
                 self.canvas.updateGeometry()
                 QTimer.singleShot(0, self._safe_update_chart_after_restore)
@@ -8423,7 +8397,7 @@ class MainWindow(QMainWindow):
             QEvent.Type.Expose,
             QEvent.Type.Show,
         ):
-            QTimer.singleShot(0, self._schedule_global_relayout)
+            self._repair_window_mapping()
         return super().event(event)
 
     def force_global_relayout(self):
@@ -8467,22 +8441,6 @@ class MainWindow(QMainWindow):
         if not self.isVisible() or self.isMinimized():
             return
         QTimer.singleShot(0, self.force_global_relayout)
-
-    def _force_resize_nudge(self):
-        """只强制内部布局重算，不改变主窗口尺寸。"""
-        if not self.isVisible() or self.isMinimized():
-            return
-        try:
-            QApplication.sendPostedEvents(None, QEvent.Type.LayoutRequest)
-            cw = self.centralWidget()
-            if cw is not None:
-                cw.updateGeometry()
-                if cw.layout() is not None:
-                    cw.layout().invalidate()
-                    cw.layout().activate()
-            self.update()
-        except Exception:
-            pass
 
     def _deferred_load_task_page(self, page):
         try:
@@ -8696,6 +8654,7 @@ class MainWindow(QMainWindow):
             return
         if self.stack.currentWidget() is self.skeleton_page:
             return
+        self._repair_window_mapping()
         self._schedule_global_relayout()
     def force_relayout_and_refresh_current(self):
         try:
