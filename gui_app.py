@@ -16,11 +16,12 @@ import psutil
 from PySide6.QtCore import (
     Qt, QTimer, QSize, QFileInfo, QPoint, QPointF, QRectF, QEvent,
     QPropertyAnimation, QVariantAnimation, QEasingCurve, QRect, QObject,
+    QAbstractNativeEventFilter,
     Signal, QProcess, QUrl, QStandardPaths, QDate
 )
 from PySide6.QtGui import (
     QIcon, QPixmap, QPainter, QColor, QFont, QAction, QPalette,
-    QPen, QPainterPath, QPolygonF, QCursor, QDesktopServices,
+    QPen, QPainterPath, QPolygonF, QCursor, QDesktopServices, QBrush,
     QTextCharFormat, QLinearGradient,
 )
 from PySide6.QtWidgets import (
@@ -31,9 +32,9 @@ from PySide6.QtWidgets import (
     QMessageBox, QSystemTrayIcon, QMenu, QTextBrowser, QPlainTextEdit,
     QProgressBar, QSplitter, QFileIconProvider, QTableWidget,
     QTableWidgetItem, QHeaderView, QAbstractItemView, QRadioButton,
-    QButtonGroup, QStyledItemDelegate, QStyleOptionViewItem, QStyle,
+    QButtonGroup, QTableView, QStyledItemDelegate, QStyleOptionViewItem, QStyle,
     QSizePolicy, QFileDialog, QGridLayout, QBoxLayout, QSpacerItem,
-    QDateEdit, QInputDialog, QCalendarWidget, QGraphicsOpacityEffect,
+    QInputDialog, QCalendarWidget, QGraphicsOpacityEffect,
 )
 from PySide6.QtNetwork import QLocalServer, QLocalSocket
 
@@ -97,6 +98,7 @@ THEME_LIGHT = {
     "imp_btn_bg": "#d97706",
     "imp_btn_hover": "#b45309",
     "imp_btn_text": "#ffffff",
+    "calendar_weekend": "#b45309",
     "border": "#cfe3ff",
     "input_bg": "#ffffff",
     "input_border": "#b8cff5",
@@ -156,6 +158,7 @@ THEME_DARK = {
     "imp_btn_bg": "#b45309",
     "imp_btn_hover": "#92400e",
     "imp_btn_text": "#ffffff",
+    "calendar_weekend": "#93c5fd",
     "border": "#334155",
     "input_bg": "#0b1220",
     "input_border": "#334155",
@@ -456,7 +459,7 @@ def theme_qss() -> str:
             color: {t['text_soft']};
             border-color: {t['panel_border']};
         }}
-        QLineEdit, QComboBox, QSpinBox, QDateEdit, QPlainTextEdit, QTextBrowser,
+        QLineEdit, QComboBox, QSpinBox, QDateEdit, QDateTimeEdit, QPlainTextEdit, QTextBrowser,
         QListWidget, QTableWidget {{
             background: {t['input_bg']};
             color: {t['text']};
@@ -466,7 +469,7 @@ def theme_qss() -> str:
         QLineEdit {{
             padding: 4px 8px;
         }}
-        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QPlainTextEdit:focus {{
+        QLineEdit:focus, QComboBox:focus, QSpinBox:focus, QDateEdit:focus, QDateTimeEdit:focus, QPlainTextEdit:focus {{
             border: 1px solid {t['accent']};
         }}
         QScrollArea {{
@@ -552,22 +555,23 @@ def theme_qss() -> str:
             width: 12px;
             height: 12px;
         }}
-        QDateEdit {{
-            padding: 4px 28px 4px 8px;
-            min-height: 22px;
+        QDateEdit, QDateTimeEdit {{
+            padding: 6px 32px 6px 10px;
+            min-height: 26px;
+            font-size: 14px;
             outline: none;
         }}
-        QDateEdit:hover {{
+        QDateEdit:hover, QDateTimeEdit:hover {{
             border-color: {t['accent']};
         }}
-        QDateEdit::drop-down {{
+        QDateEdit::drop-down, QDateTimeEdit::drop-down {{
             subcontrol-origin: padding;
             subcontrol-position: top right;
             width: 26px;
             border: none;
             background: transparent;
         }}
-        QDateEdit::down-arrow {{
+        QDateEdit::down-arrow, QDateTimeEdit::down-arrow {{
             image: url("{combo_arrow_icon}");
             width: 12px;
             height: 12px;
@@ -819,6 +823,8 @@ ICON_ALIASES = {
     "mdi.chevron-left": ["mdi.chevron-left", "mdi.menu-left"],
     "mdi.chevron-up": ["mdi.chevron-up", "mdi.menu-up"],
     "mdi.refresh": ["mdi.refresh", "mdi.reload"],
+    "mdi.magnify": ["mdi.magnify", "mdi.magnify-scan", "mdi.magnify-close"],
+    "mdi.calendar": ["mdi.calendar", "mdi.calendar-month", "mdi.calendar-outline"],
 }
 
 
@@ -1122,6 +1128,25 @@ def _draw_vector_icon(name: str, color: str) -> QPixmap:
         p.drawArc(QRectF(10, 10, 44, 44), 40 * 16, 280 * 16)
         p.drawLine(44, 12, 54, 22)
         p.drawLine(54, 22, 44, 30)
+
+    elif key in ("magnify", "magnify-scan", "magnify-close"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(5.5))
+        p.drawEllipse(QRectF(10, 10, 34, 34))
+        p.drawLine(40, 42, 54, 56)
+
+    elif key in ("calendar", "calendar-month", "calendar-outline"):
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.setPen(stroke_pen(4.5))
+        p.drawRoundedRect(QRectF(10, 14, 44, 40), 4, 4)
+        p.drawLine(10, 26, 54, 26)
+        p.drawLine(22, 9, 22, 19)
+        p.drawLine(42, 9, 42, 19)
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(c)
+        for x in (22, 32, 42):
+            p.drawEllipse(QPointF(x, 36), 2.3, 2.3)
+            p.drawEllipse(QPointF(x, 45), 2.3, 2.3)
 
     elif key == "file":
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -2193,13 +2218,1530 @@ class ViewRecordDialog(QDialog):
         self.setStyleSheet(theme_qss())
 
 
+def _format_runtime_timestamp(ts) -> str:
+    if ts is None:
+        return "—"
+    try:
+        return datetime.fromtimestamp(float(ts)).strftime("%Y-%m-%d %H:%M:%S")
+    except (TypeError, ValueError, OSError, OverflowError):
+        return str(ts)
+
+
+def _runtime_session_state(row: dict, now: Optional[float] = None) -> str:
+    """区分已结束、尚未结束，以及后台仍在持续更新的记录。"""
+    if row.get("end_ts") is None:
+        return "open"
+    if now is None:
+        now = now_ts()
+    try:
+        if now - float(row["end_ts"]) <= 15.0:
+            return "live"
+    except (TypeError, ValueError):
+        pass
+    return "done"
+
+
+def _set_calendar_navigation_icons(cal: QCalendarWidget, t: Optional[dict] = None):
+    """用主题化的箭头替换日历自带的黑色导航箭头。"""
+    if t is None:
+        t = theme()
+    try:
+        for btn in cal.findChildren(QToolButton):
+            name = (btn.objectName() or "").lower()
+            if "prev" in name:
+                btn.setArrowType(Qt.ArrowType.NoArrow)
+                btn.setIcon(ic("mdi.chevron-left", t["text_strong"]))
+                btn.setIconSize(QSize(18, 18))
+                btn.setText("")
+            elif "next" in name:
+                btn.setArrowType(Qt.ArrowType.NoArrow)
+                btn.setIcon(ic("mdi.chevron-right", t["text_strong"]))
+                btn.setIconSize(QSize(18, 18))
+                btn.setText("")
+    except RuntimeError:
+        pass
+
+
+class _CalendarHoverDelegate(QStyledItemDelegate):
+    """让 hover 只作用于日期格，不作用于顶部的星期表头。"""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        if index.row() == 0:
+            option.state &= ~QStyle.StateFlag.State_MouseOver
+
+
+def _style_calendar_widget(cal: QCalendarWidget, first_day_weekday=None):
+    """统一放大并美化日期选择器，周末使用主题化的柔和强调色。"""
+    t = theme()
+    if first_day_weekday is None:
+        first_day_weekday = Qt.DayOfWeek.Monday
+    cal.setGridVisible(False)
+    cal.setVerticalHeaderFormat(
+        QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
+    )
+    cal.setFirstDayOfWeek(first_day_weekday)
+    cal.setMinimumSize(392, 316)
+    font = QFont("Microsoft YaHei")
+    font.setPixelSize(14)
+    cal.setFont(font)
+    try:
+        cal.verticalHeader().setMinimumSectionSize(30)
+        cal.verticalHeader().setDefaultSectionSize(34)
+    except Exception:
+        pass
+
+    pal = cal.palette()
+    pal.setColor(QPalette.ColorRole.Window, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Base, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
+    pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
+    pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
+    pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
+    cal.setPalette(pal)
+
+    header_fmt = QTextCharFormat()
+    header_fmt.setForeground(QColor(t["text_muted"]))
+    header_fmt.setFontWeight(QFont.Weight.DemiBold)
+    cal.setHeaderTextFormat(header_fmt)
+
+    weekday_fmt = QTextCharFormat()
+    weekday_fmt.setForeground(QColor(t["text"]))
+    weekday_fmt.setFontWeight(QFont.Weight.Medium)
+    for day in (
+            Qt.DayOfWeek.Monday,
+            Qt.DayOfWeek.Tuesday,
+            Qt.DayOfWeek.Wednesday,
+            Qt.DayOfWeek.Thursday,
+            Qt.DayOfWeek.Friday,
+    ):
+        cal.setWeekdayTextFormat(day, weekday_fmt)
+
+    weekend_fmt = QTextCharFormat()
+    weekend_fmt.setForeground(QColor(t["calendar_weekend"]))
+    weekend_fmt.setFontWeight(QFont.Weight.Medium)
+    cal.setWeekdayTextFormat(Qt.DayOfWeek.Saturday, weekend_fmt)
+    cal.setWeekdayTextFormat(Qt.DayOfWeek.Sunday, weekend_fmt)
+
+    cal.setStyleSheet(f"""
+        QCalendarWidget {{
+            background: {t['card_bg']};
+            border: 1px solid {t['border']};
+            border-radius: 10px;
+        }}
+        QCalendarWidget QWidget#qt_calendar_navigationbar {{
+            background: {t['panel']};
+            border-bottom: 1px solid {t['border']};
+            border-top-left-radius: 10px;
+            border-top-right-radius: 10px;
+            min-height: 44px;
+        }}
+        QCalendarWidget QToolButton {{
+            color: {t['text_strong']};
+            background: transparent;
+            border: none;
+            border-radius: 6px;
+            padding: 6px 9px;
+            font-size: 14px;
+            font-weight: 600;
+        }}
+        QCalendarWidget QToolButton:hover {{
+            background: {t['tab_hover']};
+        }}
+        QCalendarWidget QToolButton:pressed {{
+            background: {t['panel_border']};
+        }}
+        QCalendarWidget QMenu {{
+            background: {t['card_bg']};
+            color: {t['text']};
+            border: 1px solid {t['border']};
+        }}
+        QCalendarWidget QTableView {{
+            background: {t['card_bg']};
+            alternate-background-color: {t['card_bg']};
+            color: {t['text']};
+            selection-background-color: {t['accent']};
+            selection-color: #ffffff;
+            border: none;
+            outline: none;
+            font-size: 14px;
+        }}
+        QCalendarWidget QHeaderView::section {{
+            background: {t['card_bg']};
+            color: {t['text_muted']};
+            border: none;
+            padding: 7px 0px;
+            font-size: 12px;
+            font-weight: 600;
+        }}
+        QCalendarWidget QAbstractItemView:disabled {{
+            color: {t['text_soft']};
+        }}
+        QCalendarWidget QAbstractItemView::item:hover {{
+            background: {t['tab_hover']};
+            border-radius: 6px;
+        }}
+        QCalendarWidget QAbstractItemView::item:selected {{
+            background: {t['accent']};
+            color: #ffffff;
+            border-radius: 6px;
+        }}
+        QCalendarWidget QAbstractItemView::item:selected:hover {{
+            background: {t['accent_hover']};
+            color: #ffffff;
+            border-radius: 6px;
+        }}
+    """)
+    view = cal.findChild(QTableView)
+    if view is not None:
+        delegate = _CalendarHoverDelegate(view)
+        view.setItemDelegate(delegate)
+        # 视图不接管委托对象，保留 Python 引用直到日历销毁。
+        cal._calendar_hover_delegate = delegate
+    _set_calendar_navigation_icons(cal, t)
+    QTimer.singleShot(0, lambda c=cal, th=t: _set_calendar_navigation_icons(c, th))
+
+
+class DateTimePopup(QFrame):
+    """紧贴日期时间输入框下方弹出的无边框日期时间面板。"""
+
+    accepted = Signal(object)
+
+    def __init__(self, initial: datetime, parent=None, include_time: bool = True):
+        super().__init__(
+            parent,
+            Qt.WindowType.Popup
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.NoDropShadowWindowHint,
+        )
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self._include_time = include_time
+        t = theme()
+        self.setStyleSheet(theme_qss() + f"""
+            QFrame#dateTimePopupPanel {{
+                background: {t['card_bg']};
+                border: 1px solid {t['border']};
+                border-radius: 12px;
+            }}
+        """)
+        # 顶层窗口保持透明以显示圆角，实际背景由内层 QFrame 绘制。
+        # 直接把背景画在 WA_TranslucentBackground 的顶层窗口上时，
+        # 深色主题下会出现透明区域被系统浅色窗口背景填充的问题。
+        outer_layout = QVBoxLayout(self)
+        outer_layout.setContentsMargins(0, 0, 0, 0)
+        self.panel = QFrame()
+        self.panel.setObjectName("dateTimePopupPanel")
+        outer_layout.addWidget(self.panel)
+        layout = QVBoxLayout(self.panel)
+        layout.setContentsMargins(14, 12, 14, 12)
+        layout.setSpacing(8)
+
+        self.calendar = QCalendarWidget()
+        self.calendar.setSelectedDate(
+            QDate(initial.year, initial.month, initial.day)
+        )
+        _style_calendar_widget(self.calendar)
+        layout.addWidget(self.calendar, 1)
+
+        self.hour_spin = None
+        self.minute_spin = None
+        self.second_spin = None
+        if include_time:
+            separator = QFrame()
+            separator.setFixedHeight(1)
+            separator.setStyleSheet(f"background: {t['border']}; border: none;")
+            layout.addWidget(separator)
+
+            time_row = QHBoxLayout()
+            time_row.setSpacing(6)
+            time_row.addStretch(1)
+            time_row.addWidget(QLabel("时间："))
+            self.hour_spin = self._make_time_spin(23, initial.hour)
+            self.minute_spin = self._make_time_spin(59, initial.minute)
+            self.second_spin = self._make_time_spin(59, initial.second)
+            for spin, unit in (
+                    (self.hour_spin, "时"),
+                    (self.minute_spin, "分"),
+                    (self.second_spin, "秒"),
+            ):
+                time_row.addWidget(spin)
+                time_row.addWidget(QLabel(unit))
+                time_row.addSpacing(4)
+            time_row.addStretch(1)
+            layout.addLayout(time_row)
+
+        self.preview_lbl = QLabel()
+        self.preview_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.preview_lbl.setStyleSheet(
+            f"color:{t['text_muted']}; font-size:13px; "
+            "border:none; background:transparent;"
+        )
+        layout.addWidget(self.preview_lbl)
+
+        bottom = QHBoxLayout()
+        bottom.setSpacing(8)
+        self.now_btn = QPushButton("此刻" if include_time else "今天")
+        self.now_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.now_btn.setStyleSheet(f"""
+            QPushButton {{
+                background: transparent;
+                border: none;
+                color: {t['link']};
+                padding: 4px 6px;
+                font-weight: 600;
+                outline: none;
+            }}
+            QPushButton:hover {{
+                color: {t['link_hover_text']};
+            }}
+        """)
+        self.now_btn.clicked.connect(self._set_now)
+        bottom.addWidget(self.now_btn)
+        bottom.addStretch(1)
+        self.cancel_btn = QPushButton("取消")
+        self.ok_btn = QPushButton("确定")
+        apply_dialog_secondary_button_style(self.cancel_btn)
+        apply_dialog_primary_button_style(self.ok_btn)
+        self.cancel_btn.clicked.connect(self.close)
+        self.ok_btn.clicked.connect(self._accept)
+        bottom.addWidget(self.cancel_btn)
+        bottom.addWidget(self.ok_btn)
+        layout.addLayout(bottom)
+
+        self.calendar.selectionChanged.connect(self._update_preview)
+        self.calendar.currentPageChanged.connect(self._update_preview)
+        if include_time:
+            for spin in (self.hour_spin, self.minute_spin, self.second_spin):
+                spin.valueChanged.connect(self._update_preview)
+        self._update_preview()
+
+    def _make_time_spin(self, maximum: int, value: int) -> QSpinBox:
+        spin = QSpinBox()
+        spin.setRange(0, maximum)
+        spin.setValue(value)
+        spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        spin.setFixedWidth(74)
+        spin.setAccelerated(True)
+        return spin
+
+    def selected_datetime(self) -> datetime:
+        d = self.calendar.selectedDate()
+        if not self._include_time:
+            return datetime(d.year(), d.month(), d.day())
+        return datetime(
+            d.year(), d.month(), d.day(),
+            self.hour_spin.value(), self.minute_spin.value(),
+            self.second_spin.value(),
+        )
+
+    def _update_preview(self, *_args):
+        fmt = "%Y-%m-%d %H:%M:%S" if self._include_time else "%Y-%m-%d"
+        value = self.selected_datetime().strftime(fmt)
+        self.preview_lbl.setText(f"将设置为：{value}")
+
+    def _set_now(self):
+        current = datetime.now()
+        self.calendar.setSelectedDate(
+            QDate(current.year, current.month, current.day)
+        )
+        if self._include_time:
+            self.hour_spin.setValue(current.hour)
+            self.minute_spin.setValue(current.minute)
+            self.second_spin.setValue(current.second)
+        self._update_preview()
+
+    def _accept(self):
+        self.accepted.emit(self.selected_datetime())
+        self.close()
+
+    def show_under(self, anchor: QWidget):
+        """把无边框浮层放在输入控件正下方，空间不足时自动翻转/贴边。"""
+        self.ensurePolished()
+        self.setFixedWidth(max(424, anchor.width()))
+        self.adjustSize()
+        width = self.width()
+        height = self.sizeHint().height()
+        pos = anchor.mapToGlobal(QPoint(0, anchor.height() + 4))
+        screen = anchor.screen() or QApplication.primaryScreen()
+        if screen is not None:
+            avail = screen.availableGeometry()
+            if pos.x() + width > avail.right() + 1:
+                pos.setX(max(avail.left(), avail.right() - width + 1))
+            if pos.y() + height > avail.bottom() + 1:
+                above = anchor.mapToGlobal(QPoint(0, -height - 4))
+                if above.y() >= avail.top():
+                    pos = above
+                else:
+                    pos.setY(max(avail.top(), avail.bottom() - height + 1))
+        self.setGeometry(pos.x(), pos.y(), width, height)
+        self.show()
+        self.raise_()
+        self.calendar.setFocus()
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_Escape:
+            self.close()
+            event.accept()
+            return
+        super().keyPressEvent(event)
+
+
+class DateTimeField(QWidget):
+    """可直接输入、也可通过日历按钮选择日期或日期时间的组合控件。"""
+
+    FORMATS = (
+        "%Y-%m-%d %H:%M:%S",
+        "%Y-%m-%d %H:%M",
+        "%Y/%m/%d %H:%M:%S",
+        "%Y/%m/%d %H:%M",
+        "%Y-%m-%dT%H:%M:%S",
+    )
+    DATE_FORMATS = ("%Y-%m-%d", "%Y/%m/%d")
+
+    def __init__(self, parent=None, *, date_only: bool = False):
+        super().__init__(parent)
+        t = theme()
+        self.date_only = bool(date_only)
+        self._formats = self.DATE_FORMATS if self.date_only else self.FORMATS
+        self._value: Optional[datetime] = None
+        self._popup = None
+        self.edit = QLineEdit()
+        self.edit.setPlaceholderText(
+            "YYYY-MM-DD" if self.date_only else "YYYY-MM-DD HH:MM:SS"
+        )
+        self.edit.setMinimumHeight(36)
+        self.button = QPushButton()
+        self.button.setIcon(ic("mdi.calendar", t["text"]))
+        self.button.setIconSize(QSize(19, 19))
+        self.button.setFixedSize(40, 36)
+        self.button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.button.setToolTip("选择日期" if self.date_only else "选择日期和时间")
+        self.button.setAutoDefault(False)
+        self.button.setStyleSheet(f"""
+            QPushButton {{
+                background: {t['card_bg']};
+                border: 1px solid {t['input_border']};
+                border-radius: 6px;
+                padding: 0;
+                outline: none;
+            }}
+            QPushButton:hover {{
+                background: {t['tab_hover']};
+                border-color: {t['accent']};
+            }}
+            QPushButton:pressed {{
+                background: {t['panel_border']};
+            }}
+        """)
+        row = QHBoxLayout()
+        row.setContentsMargins(0, 0, 0, 0)
+        row.setSpacing(6)
+        row.addWidget(self.edit, 1)
+        row.addWidget(self.button)
+        self.error_lbl = QLabel()
+        self.error_lbl.setWordWrap(True)
+        self.error_lbl.setStyleSheet(
+            f"color:{t['danger']}; font-size:12px; "
+            "border:none; background:transparent;"
+        )
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(3)
+        layout.addLayout(row)
+        layout.addWidget(self.error_lbl)
+        self.edit.textChanged.connect(self._refresh_state)
+        self.button.clicked.connect(self._open_picker)
+        self.error_lbl.hide()
+
+    def _parse(self, text: str) -> Optional[datetime]:
+        raw = (text or "").strip()
+        if not raw:
+            return None
+        for fmt in self._formats:
+            try:
+                return datetime.strptime(raw, fmt)
+            except ValueError:
+                continue
+        return None
+
+    def _refresh_state(self, *_args):
+        raw = self.edit.text().strip()
+        parsed = self._parse(raw)
+        self._value = parsed
+        t = theme()
+        if parsed is not None:
+            self.error_lbl.hide()
+            self.edit.setStyleSheet("")
+            return True
+        if self.date_only:
+            if not raw:
+                message = "请输入日期，格式：YYYY-MM-DD"
+            else:
+                message = "日期无效，请检查后按 YYYY-MM-DD 输入"
+        elif not raw:
+            message = "请输入日期时间，格式：YYYY-MM-DD HH:MM:SS"
+        else:
+            message = "日期时间无效，请检查后按 YYYY-MM-DD HH:MM:SS 输入"
+        self.error_lbl.setText(message)
+        self.error_lbl.show()
+        self.edit.setStyleSheet(f"""
+            QLineEdit {{
+                background: {t['input_bg']};
+                color: {t['text']};
+                border: 1px solid {t['danger']};
+                border-radius: 6px;
+                padding: 4px 8px;
+            }}
+        """)
+        return False
+
+    def _open_picker(self):
+        if self._popup is not None:
+            try:
+                self._popup.close()
+                self._popup.deleteLater()
+            except RuntimeError:
+                pass
+        initial = self._value or datetime.now()
+        popup = DateTimePopup(initial, self, include_time=not self.date_only)
+        self._popup = popup
+        popup.accepted.connect(self.set_datetime)
+        popup.show_under(self.edit)
+
+    def set_timestamp(self, ts: float):
+        try:
+            self.set_datetime(datetime.fromtimestamp(float(ts)))
+        except (TypeError, ValueError, OSError, OverflowError):
+            self.edit.clear()
+
+    def set_datetime(self, value: datetime):
+        fmt = "%Y-%m-%d" if self.date_only else "%Y-%m-%d %H:%M:%S"
+        self.edit.setText(value.strftime(fmt))
+        self.edit.setCursorPosition(0)
+
+    def set_date(self, value: date):
+        self.set_datetime(datetime(value.year, value.month, value.day))
+
+    def value(self) -> Optional[datetime]:
+        return self._value
+
+    def date_value(self) -> Optional[date]:
+        return self._value.date() if self._value is not None else None
+
+    def is_valid(self) -> bool:
+        return self._value is not None
+
+    def timestamp(self) -> Optional[float]:
+        return self._value.timestamp() if self._value is not None else None
+
+
+class ClearableLineEdit(QLineEdit):
+    """带独立清除按钮的输入框，确保指针与悬停高亮由应用完全控制。"""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        t = theme()
+        self._clear_button = QToolButton(self)
+        self._clear_button.setObjectName("lineEditClearButton")
+        self._clear_button.setIcon(ic("mdi.close", "#ffffff"))
+        self._clear_button.setIconSize(QSize(13, 13))
+        self._clear_button.setFixedSize(24, 24)
+        self._clear_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._clear_button.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        self._clear_button.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
+        self._clear_button.setToolTip("清除输入内容")
+        self._clear_button.setAccessibleName("清除搜索内容")
+        self._clear_button.setStyleSheet(f"""
+            QToolButton#lineEditClearButton {{
+                background: {t['text_soft']};
+                border: none;
+                border-radius: 12px;
+                padding: 0;
+            }}
+            QToolButton#lineEditClearButton:hover {{
+                background: {t['accent']};
+            }}
+            QToolButton#lineEditClearButton:pressed {{
+                background: {t['accent_hover']};
+            }}
+        """)
+        self._clear_button.clicked.connect(self._clear_input)
+        self.textChanged.connect(self._sync_clear_button)
+        self._sync_clear_button()
+
+    def _clear_input(self):
+        self.clear()
+        self.setFocus()
+
+    def _sync_clear_button(self, *_args):
+        has_text = bool(self.text())
+        self._clear_button.setVisible(has_text)
+        self.setTextMargins(0, 0, self._clear_button.width() + 10 if has_text else 0, 0)
+        self._position_clear_button()
+
+    def _position_clear_button(self):
+        x = self.width() - self._clear_button.width() - 6
+        y = (self.height() - self._clear_button.height()) // 2
+        self._clear_button.move(max(0, x), max(0, y))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self._position_clear_button()
+
+
+class RuntimeSessionEditDialog(QDialog):
+    """新增或编辑一条 sessions 运行时段记录。"""
+
+    def __init__(self, db: DB, session=None, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.session = dict(session) if session is not None else None
+        self.session_id = int(self.session["id"]) if self.session is not None else None
+        editing = self.session is not None
+        self.setWindowTitle("编辑运行记录" if editing else "新增运行记录")
+        self.resize(560, 520)
+        self.setMinimumWidth(520)
+
+        t = theme()
+        self.setStyleSheet(theme_qss())
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(24, 20, 24, 18)
+        layout.setSpacing(12)
+
+        title = QLabel("编辑运行记录" if editing else "新增运行记录")
+        title.setStyleSheet(
+            f"font-size:18px; font-weight:bold; color:{t['text_strong']}; "
+            "border:none; background:transparent;"
+        )
+        layout.addWidget(title)
+
+        if editing:
+            hint_text = (
+                "任务和监控进程为只读，仅可修改开始和结束时间。时间使用本机时间，"
+                "精确到秒，可直接输入（YYYY-MM-DD HH:MM:SS）或点击日历按钮选择。"
+            )
+        else:
+            hint_text = (
+                "请选择任务和监控进程。时间使用本机时间，精确到秒，可直接输入"
+                "（YYYY-MM-DD HH:MM:SS）或点击右侧日历按钮选择日期和时间。"
+            )
+        hint = QLabel(hint_text)
+        hint.setStyleSheet(
+            f"font-size:12px; color:{t['text_muted']}; "
+            "border:none; background:transparent;"
+        )
+        hint.setWordWrap(True)
+        layout.addWidget(hint)
+
+        if editing and _runtime_session_state(self.session) == "live":
+            warn = QLabel(
+                "此记录仍在由后台监控进程更新，修改后的结束时间可能会被自动覆盖。"
+            )
+            warn.setWordWrap(True)
+            warn.setStyleSheet(
+                f"color:{t['warning']}; border:none; background:transparent; "
+                "padding:2px 0;"
+            )
+            layout.addWidget(warn)
+
+        form = QFormLayout()
+        form.setHorizontalSpacing(14)
+        form.setVerticalSpacing(12)
+        form.setLabelAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+
+        self.task_combo = HoverComboBox()
+        self.task_combo.setMinimumWidth(280)
+        tasks = list(self.db.get_tasks())
+        for task in tasks:
+            self.task_combo.addItem(task["name"], int(task["id"]))
+        if editing:
+            idx = self.task_combo.findData(int(self.session["task_id"]))
+            if idx >= 0:
+                self.task_combo.setCurrentIndex(idx)
+        readonly_suffix = "（只读）" if editing else ""
+        form.addRow(f"任务{readonly_suffix}：", self.task_combo)
+
+        self.process_combo = HoverComboBox()
+        self.process_combo.setMinimumWidth(280)
+        form.addRow(f"监控进程{readonly_suffix}：", self.process_combo)
+        if editing:
+            readonly_tip = "任务和监控进程在记录创建后固定，不可修改。"
+            self.task_combo.setEnabled(False)
+            self.process_combo.setEnabled(False)
+            self.task_combo.setToolTip(readonly_tip)
+            self.process_combo.setToolTip(readonly_tip)
+            readonly_combo_qss = """
+                QComboBox::drop-down {
+                    border: none;
+                    width: 0px;
+                }
+                QComboBox::down-arrow {
+                    image: none;
+                    width: 0px;
+                    height: 0px;
+                }
+            """
+            self.task_combo.setStyleSheet(readonly_combo_qss)
+            self.process_combo.setStyleSheet(readonly_combo_qss)
+
+        self.start_field = DateTimeField()
+        form.addRow("开始时间：", self.start_field)
+
+        self.end_field = DateTimeField()
+        form.addRow("结束时间：", self.end_field)
+
+        self.duration_lbl = QLabel()
+        self.duration_lbl.setMinimumWidth(220)
+        form.addRow("运行时长：", self.duration_lbl)
+        layout.addLayout(form)
+        layout.addStretch(1)
+
+        if editing:
+            start_ts = float(self.session["start_ts"])
+            end_ts = self.session["end_ts"]
+            if end_ts is None or float(end_ts) < start_ts:
+                end_ts = now_ts()
+            selected_pid = int(self.session["process_id"])
+        else:
+            end_ts = now_ts()
+            start_ts = end_ts - 3600.0
+            selected_pid = None
+
+        self.start_field.set_timestamp(start_ts)
+        self.end_field.set_timestamp(end_ts)
+        self._fill_processes(selected_pid)
+
+        btns = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
+        )
+        localize_dialog_buttons(btns)
+        self.ok_btn = btns.button(QDialogButtonBox.StandardButton.Ok)
+        btns.accepted.connect(self.accept)
+        btns.rejected.connect(self.reject)
+        layout.addWidget(btns)
+
+        self.task_combo.currentIndexChanged.connect(self._on_task_changed)
+        self.start_field.edit.textChanged.connect(self._validate_form)
+        self.end_field.edit.textChanged.connect(self._validate_form)
+        self._validate_form()
+
+    def _fill_processes(self, selected_pid: Optional[int] = None):
+        task_id = self.task_combo.currentData()
+        self.process_combo.blockSignals(True)
+        self.process_combo.clear()
+        if task_id is not None:
+            for proc in self.db.get_processes(int(task_id), include_deleted=True):
+                label = proc_display_name(proc)
+                if proc["deleted"]:
+                    label += "（已删除）"
+                self.process_combo.addItem(label, int(proc["id"]))
+                idx = self.process_combo.count() - 1
+                self.process_combo.setItemData(
+                    idx,
+                    f"原名：{display_proc_name(proc['name'])}",
+                    Qt.ItemDataRole.ToolTipRole,
+                )
+        if selected_pid is not None:
+            idx = self.process_combo.findData(int(selected_pid))
+            if idx >= 0:
+                self.process_combo.setCurrentIndex(idx)
+        elif self.process_combo.count() > 0:
+            self.process_combo.setCurrentIndex(0)
+        self.process_combo.blockSignals(False)
+
+    def _on_task_changed(self, *_args):
+        self._fill_processes()
+        self._validate_form()
+
+    def _validate_form(self, *_args):
+        t = theme()
+        start = self.start_field.value()
+        end = self.end_field.value()
+        valid = start is not None and end is not None
+        seconds = None
+        if valid:
+            seconds = int((end - start).total_seconds())
+            if seconds <= 0:
+                valid = False
+                message = "结束时间必须晚于开始时间"
+                color = t["danger"]
+            else:
+                message = f"{fmt_hms(seconds)}（{seconds} 秒）"
+                color = t["success"]
+        else:
+            message = "请先修正上方的时间输入"
+            color = t["danger"]
+        self.duration_lbl.setText(message)
+        self.duration_lbl.setStyleSheet(
+            f"color:{color}; border:none; background:transparent;"
+        )
+        if hasattr(self, "ok_btn") and self.ok_btn is not None:
+            has_process = self.process_combo.currentData() is not None
+            self.ok_btn.setEnabled(bool(valid and has_process))
+
+    def accept(self):
+        if self.session is not None:
+            # 任务与进程是记录的固定归属，保存时始终使用原始值。
+            task_id = int(self.session["task_id"])
+            process_id = int(self.session["process_id"])
+        else:
+            task_id = self.task_combo.currentData()
+            process_id = self.process_combo.currentData()
+        if task_id is None:
+            show_message(self, "提示", "请先新建任务。", QMessageBox.Icon.Warning)
+            return
+        if process_id is None:
+            show_message(
+                self, "提示", "当前任务没有可用的追踪进程，请先添加进程。",
+                QMessageBox.Icon.Warning,
+            )
+            return
+        if not self.start_field.is_valid() or not self.end_field.is_valid():
+            self._validate_form()
+            return
+        start_ts = float(self.start_field.timestamp())
+        end_ts = float(self.end_field.timestamp())
+        if end_ts <= start_ts:
+            self._validate_form()
+            self.end_field.edit.setFocus()
+            return
+        try:
+            if self.session_id is None:
+                self.session_id = self.db.add_runtime_session(
+                    int(task_id), int(process_id), start_ts, end_ts
+                )
+            else:
+                self.db.update_runtime_session(
+                    self.session_id, int(task_id), int(process_id),
+                    start_ts, end_ts
+                )
+        except Exception as e:
+            show_message(self, "保存失败", str(e), QMessageBox.Icon.Critical)
+            return
+        super().accept()
+
+
+class RuntimeDataDialog(QDialog):
+    """管理所有任务的进程运行时间明细（sessions 表）。"""
+
+    STATE_TEXT = {
+        "live": "● 监控中",
+        "open": "缺少结束时间",
+        "done": "已结束",
+    }
+
+    def __init__(self, db: DB, parent=None):
+        super().__init__(parent)
+        self.db = db
+        self.data_changed = False
+        self._rows: List[dict] = []
+        self._filtered_rows: List[dict] = []
+        self._applied_query = ""
+        self._page = 0
+        self._page_size = 50
+        self.setWindowTitle("修改数据")
+        self.resize(1220, 740)
+        self.setMinimumSize(1020, 580)
+
+        t = theme()
+        self.setStyleSheet(theme_qss() + """
+            QTableWidget::item { padding: 6px 8px; }
+            QHeaderView::section { padding: 7px 8px; }
+        """)
+        root = QVBoxLayout(self)
+        root.setContentsMargins(20, 16, 20, 16)
+        root.setSpacing(10)
+
+        header = QHBoxLayout()
+        header.setSpacing(10)
+        head_icon = QLabel()
+        head_icon.setPixmap(ic("mdi.pencil", t["accent"]).pixmap(28, 28))
+        head_icon.setFixedSize(28, 28)
+        header.addWidget(head_icon)
+        title_box = QVBoxLayout()
+        title_box.setSpacing(1)
+        title = QLabel("运行时间明细")
+        title.setStyleSheet(
+            f"font-size:18px; font-weight:bold; color:{t['text_strong']}; "
+            "border:none; background:transparent;"
+        )
+        desc = QLabel("管理所有任务下监控进程的运行时段；修改会立即影响统计、图表与日记中的时长。")
+        desc.setStyleSheet(
+            f"font-size:12px; color:{t['text_muted']}; "
+            "border:none; background:transparent;"
+        )
+        title_box.addWidget(title)
+        title_box.addWidget(desc)
+        header.addLayout(title_box)
+        header.addStretch(1)
+        root.addLayout(header)
+
+        toolbar = QHBoxLayout()
+        toolbar.setSpacing(8)
+        self.add_btn = self._make_toolbar_button("新增记录", "mdi.plus", "primary")
+        self.edit_btn = self._make_toolbar_button("编辑选中", "mdi.pencil", "normal")
+        self.delete_btn = self._make_toolbar_button("删除选中", "mdi.delete", "danger")
+        self.refresh_btn = self._make_toolbar_button("刷新", "mdi.refresh", "normal")
+        toolbar.addWidget(self.add_btn)
+        toolbar.addWidget(self.edit_btn)
+        toolbar.addWidget(self.delete_btn)
+        toolbar.addStretch(1)
+        toolbar.addWidget(self.refresh_btn)
+        root.addLayout(toolbar)
+
+        content = QHBoxLayout()
+        content.setSpacing(12)
+
+        sidebar = QVBoxLayout()
+        sidebar.setSpacing(6)
+        task_title = QLabel("任务分类")
+        task_title.setStyleSheet(
+            f"font-size:13px; font-weight:bold; color:{t['text']}; "
+            "border:none; background:transparent;"
+        )
+        sidebar.addWidget(task_title)
+        self.task_list = QListWidget()
+        self.task_list.setObjectName("runtimeTaskList")
+        self.task_list.setFixedWidth(210)
+        self.task_list.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        self.task_list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        self.task_list.setStyleSheet(f"""
+            QListWidget#runtimeTaskList {{
+                background: {t['panel']};
+                border: 1px solid {t['border']};
+                border-radius: 8px;
+                padding: 6px;
+                outline: none;
+            }}
+            QListWidget#runtimeTaskList::item {{
+                padding: 9px 8px;
+                margin: 2px 0;
+                border-radius: 6px;
+                color: {t['text']};
+            }}
+            QListWidget#runtimeTaskList::item:hover {{
+                background: {t['tab_hover']};
+                color: {t['text_strong']};
+            }}
+            QListWidget#runtimeTaskList::item:selected {{
+                background: {t['tab_selected']};
+                color: {t['tab_selected_text']};
+            }}
+        """)
+        sidebar.addWidget(self.task_list, 1)
+        content.addLayout(sidebar, 0)
+
+        right = QVBoxLayout()
+        right.setSpacing(8)
+        filters = QHBoxLayout()
+        filters.setSpacing(6)
+        filters.addWidget(QLabel("搜索："))
+        self.search_edit = ClearableLineEdit()
+        self.search_edit.setPlaceholderText("任务、进程、别名或日期，按 Enter 或点击“查询”")
+        self.search_edit.setMinimumWidth(220)
+        filters.addWidget(self.search_edit, 1)
+        self.query_btn = self._make_toolbar_button("查询", "mdi.magnify", "normal")
+        self.query_btn.setToolTip("按输入内容查询（无需实时刷新）")
+        filters.addWidget(self.query_btn)
+        filters.addSpacing(4)
+        filters.addWidget(QLabel("进程："))
+        self.proc_filter = HoverComboBox()
+        self.proc_filter.setMinimumWidth(180)
+        filters.addWidget(self.proc_filter)
+        filters.addWidget(QLabel("状态："))
+        self.status_filter = HoverComboBox()
+        self.status_filter.setMinimumWidth(110)
+        self.status_filter.addItem("全部状态", "all")
+        self.status_filter.addItem("监控中", "live")
+        self.status_filter.addItem("已结束", "done")
+        self.status_filter.addItem("缺少结束时间", "open")
+        filters.addWidget(self.status_filter)
+        right.addLayout(filters)
+
+        self.table = QTableWidget(0, 6)
+        self.table.setHorizontalHeaderLabels(
+            ["开始时间", "结束时间", "时长", "任务", "进程", "状态"]
+        )
+        self.table.verticalHeader().setVisible(False)
+        self.table.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.ExtendedSelection)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setWordWrap(False)
+        self.table.setAlternatingRowColors(True)
+        self.table.setShowGrid(False)
+        self.table.setSortingEnabled(True)
+        self.table.horizontalHeader().setSortIndicator(0, Qt.SortOrder.DescendingOrder)
+        header_view = self.table.horizontalHeader()
+        header_view.setHighlightSections(False)
+        header_view.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        header_view.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(4, QHeaderView.ResizeMode.Stretch)
+        header_view.setSectionResizeMode(5, QHeaderView.ResizeMode.ResizeToContents)
+        right.addWidget(self.table, 1)
+
+        footer = QHBoxLayout()
+        self.summary_lbl = QLabel("")
+        self.summary_lbl.setStyleSheet(
+            f"color:{t['text_muted']}; border:none; background:transparent;"
+        )
+        self.selection_lbl = QLabel("")
+        self.selection_lbl.setStyleSheet(
+            f"color:{t['text_muted']}; border:none; background:transparent;"
+        )
+        footer.addWidget(self.summary_lbl)
+        footer.addStretch(1)
+        footer.addWidget(self.selection_lbl)
+        footer.addSpacing(8)
+        footer.addWidget(QLabel("每页："))
+        self.page_size_combo = HoverComboBox()
+        for size in (20, 50, 100, 200):
+            self.page_size_combo.addItem(f"{size} 条", size)
+        self.page_size_combo.setCurrentIndex(
+            max(0, self.page_size_combo.findData(self._page_size))
+        )
+        self.page_size_combo.setMinimumWidth(82)
+        footer.addWidget(self.page_size_combo)
+        self.prev_page_btn = self._make_toolbar_button(
+            "上一页", "mdi.chevron-left", "normal"
+        )
+        self.next_page_btn = self._make_toolbar_button(
+            "下一页", "mdi.chevron-right", "normal"
+        )
+        for btn in (self.prev_page_btn, self.next_page_btn):
+            btn.setMinimumHeight(30)
+        footer.addWidget(self.prev_page_btn)
+        self.page_lbl = QLabel("第 1 / 1 页")
+        self.page_lbl.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.page_lbl.setMinimumWidth(88)
+        self.page_lbl.setStyleSheet(
+            f"color:{t['text_muted']}; border:none; background:transparent;"
+        )
+        footer.addWidget(self.page_lbl)
+        footer.addWidget(self.next_page_btn)
+        footer.addSpacing(6)
+        footer.addWidget(QLabel("跳至"))
+        self.goto_spin = QSpinBox()
+        self.goto_spin.setRange(1, 1)
+        self.goto_spin.setValue(1)
+        self.goto_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.goto_spin.setFixedWidth(58)
+        self.goto_spin.setKeyboardTracking(False)
+        self.goto_spin.setAccelerated(True)
+        self.goto_spin.setToolTip("输入页码后按 Enter，或点击“跳转”")
+        self.goto_spin.setAccessibleName("跳转页码")
+        footer.addWidget(self.goto_spin)
+        footer.addWidget(QLabel("页"))
+        self.goto_btn = QPushButton("跳转")
+        self.goto_btn.setAutoDefault(False)
+        self.goto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.goto_btn.setMinimumHeight(30)
+        self.goto_btn.setToolTip("跳转到指定页面")
+        self.goto_btn.setAccessibleName("跳转到指定页面")
+        footer.addWidget(self.goto_btn)
+        right.addLayout(footer)
+        tip = QLabel(
+            "提示：● 监控中表示后台仍在更新；缺少结束时间表示记录没有 end_ts。"
+            "双击一行可快速编辑。"
+        )
+        tip.setStyleSheet(
+            f"font-size:12px; color:{t['text_muted']}; "
+            "border:none; background:transparent;"
+        )
+        right.addWidget(tip)
+        content.addLayout(right, 1)
+        root.addLayout(content, 1)
+
+        self.add_btn.clicked.connect(self.add_record)
+        self.edit_btn.clicked.connect(self.edit_selected)
+        self.delete_btn.clicked.connect(self.delete_selected)
+        self.refresh_btn.clicked.connect(self.refresh_rows)
+        self.query_btn.clicked.connect(self.submit_query)
+        self.search_edit.returnPressed.connect(self.submit_query)
+        self.search_edit.textChanged.connect(self._on_search_text_changed)
+        self.task_list.currentItemChanged.connect(self._on_task_selected)
+        self.proc_filter.currentIndexChanged.connect(self._on_filter_changed)
+        self.status_filter.currentIndexChanged.connect(self._on_filter_changed)
+        self.page_size_combo.currentIndexChanged.connect(self._on_page_size_changed)
+        self.prev_page_btn.clicked.connect(self.prev_page)
+        self.next_page_btn.clicked.connect(self.next_page)
+        self.goto_spin.valueChanged.connect(self.goto_page)
+        self.goto_spin.lineEdit().returnPressed.connect(self.goto_page)
+        self.goto_btn.clicked.connect(self.goto_page)
+        self.table.itemSelectionChanged.connect(self._update_action_state)
+        self.table.cellDoubleClicked.connect(lambda row, col: self.edit_selected())
+
+        self._init_task_list()
+        self.reload_data(select_ids=[])
+
+    def _make_toolbar_button(self, text, icon_name, kind):
+        t = theme()
+        if kind == "primary":
+            fg, bg, hover, border = "#ffffff", t["accent"], t["accent_hover"], "none"
+        elif kind == "danger":
+            fg, bg, hover, border = "#ffffff", t["danger_btn"], t["danger_btn_hover"], "none"
+        else:
+            fg, bg, hover, border = t["text"], t["card_bg"], t["tab_hover"], t["border"]
+        btn = QPushButton(ic(icon_name, fg), text)
+        btn.setIconSize(QSize(16, 16))
+        # 避免在搜索框按 Enter 时误触发“新增记录”等自动默认按钮。
+        btn.setAutoDefault(False)
+        btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        btn.setMinimumHeight(32)
+        btn.setStyleSheet(f"""
+            QPushButton {{
+                background: {bg};
+                color: {fg};
+                border: 1px solid {border};
+                border-radius: 6px;
+                padding: 4px 12px;
+                font-weight: bold;
+                outline: none;
+            }}
+            QPushButton:hover {{ background: {hover}; }}
+            QPushButton:pressed {{ background: {hover}; }}
+            QPushButton:disabled {{
+                background: {t['panel']};
+                color: {t['text_soft']};
+                border-color: {t['panel_border']};
+            }}
+        """)
+        return btn
+
+    def _init_task_list(self):
+        self.task_list.blockSignals(True)
+        self.task_list.clear()
+        all_item = QListWidgetItem("全部任务")
+        all_item.setData(Qt.ItemDataRole.UserRole, None)
+        all_item.setData(Qt.ItemDataRole.UserRole + 1, "全部任务")
+        self.task_list.addItem(all_item)
+        for task in self.db.get_tasks():
+            item = QListWidgetItem(task["name"])
+            item.setData(Qt.ItemDataRole.UserRole, int(task["id"]))
+            item.setData(Qt.ItemDataRole.UserRole + 1, task["name"])
+            self.task_list.addItem(item)
+        self.task_list.setCurrentRow(0)
+        self.task_list.blockSignals(False)
+        self._rebuild_process_filter()
+
+    def _current_task_id(self):
+        item = self.task_list.currentItem()
+        if item is None:
+            return None
+        value = item.data(Qt.ItemDataRole.UserRole)
+        return None if value is None else int(value)
+
+    def _update_task_counts(self):
+        counts = {}
+        for row in self._rows:
+            tid = int(row["task_id"])
+            counts[tid] = counts.get(tid, 0) + 1
+        for i in range(self.task_list.count()):
+            item = self.task_list.item(i)
+            tid = item.data(Qt.ItemDataRole.UserRole)
+            base = item.data(Qt.ItemDataRole.UserRole + 1) or item.text()
+            count = len(self._rows) if tid is None else counts.get(int(tid), 0)
+            item.setText(f"{base}（{count}）")
+            item.setToolTip(f"{base}：{count} 条运行记录")
+
+    def _select_task_item(self, task_id):
+        wanted = None if task_id is None else int(task_id)
+        for i in range(self.task_list.count()):
+            if self.task_list.item(i).data(Qt.ItemDataRole.UserRole) == wanted:
+                if self.task_list.currentRow() != i:
+                    self.task_list.setCurrentRow(i)
+                return
+
+    def _rebuild_process_filter(self):
+        current_proc = self.proc_filter.currentData()
+        task_id = self._current_task_id()
+        self.proc_filter.blockSignals(True)
+        self.proc_filter.clear()
+        self.proc_filter.addItem("全部进程", None)
+        tasks = list(self.db.get_tasks())
+        for task in tasks:
+            if task_id is not None and int(task["id"]) != int(task_id):
+                continue
+            for proc in self.db.get_processes(task["id"], include_deleted=True):
+                label = proc_display_name(proc)
+                if task_id is None:
+                    label = f"{task['name']} / {label}"
+                if proc["deleted"]:
+                    label += "（已删除）"
+                self.proc_filter.addItem(label, int(proc["id"]))
+        if current_proc is not None:
+            idx = self.proc_filter.findData(current_proc)
+            if idx >= 0:
+                self.proc_filter.setCurrentIndex(idx)
+        self.proc_filter.blockSignals(False)
+
+    def _on_task_selected(self, current=None, previous=None):
+        self._rebuild_process_filter()
+        self._apply_filters(select_ids=[], reset_page=True)
+
+    def _on_filter_changed(self, *_args):
+        self._apply_filters(select_ids=[], reset_page=True)
+
+    def _on_page_size_changed(self, *_args):
+        size = self.page_size_combo.currentData()
+        if not isinstance(size, int) or size <= 0:
+            return
+        if size != self._page_size:
+            self._page_size = size
+            self._page = 0
+            self._apply_filters(select_ids=[])
+
+    def prev_page(self):
+        if self._page <= 0:
+            return
+        self._page -= 1
+        self._apply_filters(select_ids=[])
+
+    def next_page(self):
+        total_pages = max(
+            1, (len(self._filtered_rows) + self._page_size - 1) // self._page_size
+        )
+        if self._page + 1 >= total_pages:
+            return
+        self._page += 1
+        self._apply_filters(select_ids=[])
+
+    def _sync_page_jump(self, total_pages):
+        """同步可跳转页码范围，只有多页时才允许输入和跳转。"""
+        enabled = total_pages > 1
+        self.goto_spin.blockSignals(True)
+        self.goto_spin.setRange(1, total_pages)
+        self.goto_spin.setValue(self._page + 1)
+        self.goto_spin.blockSignals(False)
+        self.goto_spin.setEnabled(enabled)
+        self.goto_btn.setEnabled(enabled)
+        self.goto_spin.setToolTip(
+            f"输入 1–{total_pages} 的页码后按 Enter，或点击“跳转”"
+            if enabled else "当前只有一页"
+        )
+
+    def goto_page(self, *_args):
+        self.goto_spin.interpretText()
+        total_pages = max(
+            1, (len(self._filtered_rows) + self._page_size - 1) // self._page_size
+        )
+        target = max(1, min(self.goto_spin.value(), total_pages))
+        self.goto_spin.blockSignals(True)
+        self.goto_spin.setValue(target)
+        self.goto_spin.blockSignals(False)
+        if target - 1 == self._page:
+            return
+        self._page = target - 1
+        self._apply_filters(select_ids=[])
+
+    def _on_search_text_changed(self, text):
+        # 输入过程中不查询；只有清空已经生效的搜索条件时才自动恢复列表。
+        if not text.strip() and self._applied_query:
+            self.submit_query()
+
+    def submit_query(self):
+        self._applied_query = self.search_edit.text().strip().lower()
+        self._apply_filters(select_ids=[], reset_page=True)
+
+    def reload_data(self, select_ids=None):
+        if select_ids is None:
+            select_ids = self.selected_ids()
+        try:
+            rows = self.db.list_runtime_sessions()
+        except Exception as e:
+            show_message(self, "读取失败", f"无法读取运行时间明细：{e}", QMessageBox.Icon.Critical)
+            return
+        self._rows = [dict(r) for r in rows]
+        self._update_task_counts()
+        self._apply_filters(select_ids=select_ids)
+
+    def refresh_rows(self):
+        self.reload_data()
+
+    def _row_proc_display(self, row: dict) -> str:
+        alias = (row.get("process_alias") or "").strip()
+        return alias if alias else display_proc_name(row.get("process_name") or "")
+
+    def _apply_filters(self, select_ids=None, reset_page=False):
+        task_id = self._current_task_id()
+        proc_id = self.proc_filter.currentData()
+        status = self.status_filter.currentData()
+        query = self._applied_query
+        now = now_ts()
+        filtered = []
+        filtered_seconds = 0.0
+        for row in self._rows:
+            if task_id is not None and int(row["task_id"]) != int(task_id):
+                continue
+            if proc_id is not None and int(row["process_id"]) != int(proc_id):
+                continue
+            state = _runtime_session_state(row, now)
+            if status and status != "all" and state != status:
+                continue
+            searchable = " ".join([
+                str(row.get("task_name") or ""),
+                str(row.get("process_name") or ""),
+                str(row.get("process_alias") or ""),
+                self._row_proc_display(row),
+                _format_runtime_timestamp(row.get("start_ts")),
+                _format_runtime_timestamp(row.get("end_ts")),
+            ]).lower()
+            if query and query not in searchable:
+                continue
+            filtered.append(row)
+            if row.get("end_ts") is not None:
+                try:
+                    filtered_seconds += max(
+                        0.0, float(row["end_ts"]) - float(row["start_ts"])
+                    )
+                except (TypeError, ValueError):
+                    pass
+        self._filtered_rows = filtered
+        total_pages = max(
+            1, (len(filtered) + self._page_size - 1) // self._page_size
+        )
+        if reset_page:
+            self._page = 0
+        self._page = max(0, min(self._page, total_pages - 1))
+        start = self._page * self._page_size
+        page_rows = filtered[start:start + self._page_size]
+        self._populate_table(
+            page_rows, select_ids or [], filtered_seconds, total_pages
+        )
+
+    def _populate_table(self, rows, select_ids, filtered_seconds, total_pages):
+        t = theme()
+        now = now_ts()
+        self.table.setSortingEnabled(False)
+        self.table.clearContents()
+        self.table.setRowCount(len(rows))
+        for i, row in enumerate(rows):
+            start_text = _format_runtime_timestamp(row.get("start_ts"))
+            end_text = _format_runtime_timestamp(row.get("end_ts"))
+            end_ts = row.get("end_ts")
+            duration = None
+            if end_ts is not None:
+                try:
+                    duration = max(0.0, float(end_ts) - float(row["start_ts"]))
+                except (TypeError, ValueError):
+                    duration = None
+            duration_text = fmt_hms(duration) if duration is not None else "—"
+            state = _runtime_session_state(row, now)
+            state_text = self.STATE_TEXT.get(state, "已结束")
+            task_text = row.get("task_name") or f"任务 #{row['task_id']}"
+            proc_text = self._row_proc_display(row)
+            orig_name = display_proc_name(row.get("process_name") or "")
+            if orig_name and orig_name != proc_text:
+                proc_text = f"{proc_text}（{orig_name}）"
+            if row.get("process_deleted"):
+                proc_text += "（已删除）"
+
+            start_item = QTableWidgetItem(start_text)
+            start_item.setData(Qt.ItemDataRole.UserRole, int(row["id"]))
+            end_item = QTableWidgetItem(end_text)
+            duration_item = QTableWidgetItem(duration_text)
+            duration_item.setTextAlignment(
+                Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter
+            )
+            task_item = QTableWidgetItem(task_text)
+            proc_item = QTableWidgetItem(proc_text)
+            state_item = QTableWidgetItem(state_text)
+            state_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
+            if state == "live":
+                state_item.setForeground(QBrush(QColor(t["success"])))
+                state_item.setToolTip("后台监控进程仍在更新这条记录")
+            elif state == "open":
+                state_item.setForeground(QBrush(QColor(t["warning"])))
+                state_item.setToolTip("这条记录缺少结束时间（end_ts 为空）")
+            else:
+                state_item.setForeground(QBrush(QColor(t["text_muted"])))
+
+            tip = "\n".join([
+                f"记录 ID：{row['id']}",
+                f"任务：{task_text}",
+                f"进程：{orig_name or proc_text}",
+                f"开始：{start_text}",
+                f"结束：{end_text}",
+                f"时长：{duration_text}",
+            ])
+            for col, item in enumerate((
+                    start_item, end_item, duration_item,
+                    task_item, proc_item, state_item,
+            )):
+                item.setToolTip(tip)
+                self.table.setItem(i, col, item)
+
+        self.table.setSortingEnabled(True)
+        if select_ids:
+            wanted = set(int(x) for x in select_ids)
+            for r in range(self.table.rowCount()):
+                item = self.table.item(r, 0)
+                if item is not None and item.data(Qt.ItemDataRole.UserRole) in wanted:
+                    self.table.selectRow(r)
+                    self.table.scrollToItem(item)
+                    break
+        else:
+            self.table.clearSelection()
+
+        self.summary_lbl.setText(
+            f"共 {len(self._rows)} 条 · 筛选后 {len(self._filtered_rows)} 条 · "
+            f"筛选总时长 {fmt_hms(filtered_seconds)}"
+        )
+        self.page_lbl.setText(f"第 {self._page + 1} / {total_pages} 页")
+        self.prev_page_btn.setEnabled(self._page > 0)
+        self.next_page_btn.setEnabled(self._page + 1 < total_pages)
+        self._sync_page_jump(total_pages)
+        self._update_action_state()
+
+    def selected_ids(self) -> List[int]:
+        try:
+            indexes = sorted(
+                {index.row() for index in self.table.selectionModel().selectedRows()}
+            )
+        except AttributeError:
+            return []
+        result = []
+        for row in indexes:
+            item = self.table.item(row, 0)
+            if item is not None:
+                value = item.data(Qt.ItemDataRole.UserRole)
+                if isinstance(value, int):
+                    result.append(value)
+        return result
+
+    def _update_action_state(self):
+        ids = self.selected_ids()
+        self.edit_btn.setEnabled(len(ids) == 1)
+        self.delete_btn.setEnabled(len(ids) > 0)
+        if not ids:
+            self.selection_lbl.setText("")
+            return
+        total = 0.0
+        wanted = set(ids)
+        for row in self._rows:
+            if int(row["id"]) not in wanted or row.get("end_ts") is None:
+                continue
+            try:
+                total += max(0.0, float(row["end_ts"]) - float(row["start_ts"]))
+            except (TypeError, ValueError):
+                pass
+        self.selection_lbl.setText(f"已选 {len(ids)} 条，合计 {fmt_hms(total)}")
+
+    def _focus_session_after_save(self, session_id):
+        """保存后切到记录所属任务并选中它，避免新增/改任务后记录被当前分类隐藏。"""
+        self.reload_data(select_ids=[])
+        row = next(
+            (r for r in self._rows if int(r["id"]) == int(session_id)),
+            None,
+        )
+        if row is None:
+            return
+        self.search_edit.blockSignals(True)
+        self.search_edit.clear()
+        self.search_edit.blockSignals(False)
+        self._applied_query = ""
+        self.proc_filter.blockSignals(True)
+        self.proc_filter.setCurrentIndex(0)
+        self.proc_filter.blockSignals(False)
+        self.status_filter.blockSignals(True)
+        self.status_filter.setCurrentIndex(0)
+        self.status_filter.blockSignals(False)
+        self._select_task_item(int(row["task_id"]))
+        self._rebuild_process_filter()
+        self.proc_filter.blockSignals(True)
+        self.proc_filter.setCurrentIndex(0)
+        self.proc_filter.blockSignals(False)
+        self._apply_filters(select_ids=[], reset_page=True)
+        index = next(
+            (
+                i for i, item in enumerate(self._filtered_rows)
+                if int(item["id"]) == int(session_id)
+            ),
+            None,
+        )
+        if index is None:
+            return
+        self._page = index // self._page_size
+        self._apply_filters(select_ids=[int(session_id)])
+
+    def add_record(self):
+        if not self.db.get_tasks():
+            show_message(
+                self, "提示", "当前没有任务，请先新建任务并添加追踪进程。",
+                QMessageBox.Icon.Information,
+            )
+            return
+        dlg = RuntimeSessionEditDialog(self.db, None, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.data_changed = True
+            self._focus_session_after_save(dlg.session_id)
+
+    def edit_selected(self):
+        ids = self.selected_ids()
+        if len(ids) != 1:
+            return
+        row = next((r for r in self._rows if int(r["id"]) == ids[0]), None)
+        if row is None:
+            self.reload_data(select_ids=[])
+            return
+        dlg = RuntimeSessionEditDialog(self.db, row, self)
+        if dlg.exec() == QDialog.DialogCode.Accepted:
+            self.data_changed = True
+            self._focus_session_after_save(dlg.session_id)
+
+    def delete_selected(self):
+        ids = self.selected_ids()
+        if not ids:
+            return
+        rows = [r for r in self._rows if int(r["id"]) in set(ids)]
+        now = now_ts()
+        active_count = sum(
+            1 for r in rows
+            if _runtime_session_state(r, now) in ("live", "open")
+        )
+        if len(ids) == 1 and rows:
+            row = rows[0]
+            detail = (
+                f"{row.get('task_name') or ''} / {self._row_proc_display(row)}\n"
+                f"{_format_runtime_timestamp(row.get('start_ts'))} ～ "
+                f"{_format_runtime_timestamp(row.get('end_ts'))}"
+            )
+            text = f"确定删除这条运行时间记录吗？\n\n{detail}"
+        else:
+            text = f"确定删除选中的 {len(ids)} 条运行时间记录吗？"
+        if active_count:
+            text += (
+                f"\n\n其中有 {active_count} 条仍处于监控记录状态，"
+                "删除后当前监控时段将不再计入运行时间。"
+            )
+        text += "\n\n删除后无法撤销，相关统计、图表和日记中的时长会立即更新。"
+        if not confirm(self, "删除运行记录", text):
+            return
+        try:
+            deleted = self.db.delete_runtime_sessions(ids)
+        except Exception as e:
+            show_message(
+                self, "删除失败", f"无法删除运行时间记录：{e}",
+                QMessageBox.Icon.Critical,
+            )
+            return
+        if deleted:
+            self.data_changed = True
+        self.reload_data(select_ids=[])
+
+
 class SettingsDialog(QDialog):
     def __init__(self, db: DB, parent=None):
         super().__init__(parent)
         self.db = db
         self.selected_db_dir = None
         self.setWindowTitle("设置")
-        self.resize(620, 700)
+        self.resize(620, 760)
 
         t = theme()
         self.setStyleSheet(f"""
@@ -2237,6 +3779,7 @@ class SettingsDialog(QDialog):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(24, 20, 24, 20)
         layout.setSpacing(14)
+        button_height = 40
 
         # 简介
         header_box = QVBoxLayout()
@@ -2317,7 +3860,7 @@ class SettingsDialog(QDialog):
             if not b.icon().isNull():
                 icon_w = b.icon().actualSize(b.iconSize()).width() + 6
             b.setMinimumWidth(max(76, fm.horizontalAdvance(b.text()) + icon_w + 28))
-            b.setFixedHeight(40)
+            b.setFixedHeight(button_height)
             b.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         db_dir_widget = QWidget()
@@ -2337,12 +3880,27 @@ class SettingsDialog(QDialog):
         self.autostart_cb.setChecked(self.db.get_setting("autostart", "0") == "1")
         form.addRow("", self.autostart_cb)
 
+        self.edit_data_btn = QPushButton(ic("mdi.pencil", t["text"]), "修改数据")
+        self.edit_data_btn.setIconSize(QSize(16, 16))
+        self.edit_data_btn.setFixedHeight(button_height)
+        self.edit_data_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.edit_data_btn.setToolTip("查看、新增、编辑或删除监控进程的运行时间明细")
+        self.edit_data_btn.clicked.connect(self.edit_runtime_data)
+        self.edit_data_btn.ensurePolished()
+        fm = self.edit_data_btn.fontMetrics()
+        icon_w = self.edit_data_btn.iconSize().width() + 6 if not self.edit_data_btn.icon().isNull() else 0
+        self.edit_data_btn.setMinimumWidth(
+            max(130, fm.horizontalAdvance(self.edit_data_btn.text()) + icon_w + 32)
+        )
+        self.edit_data_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
+        form.addRow("", self.edit_data_btn)
+
         self.shortcut_btn = QPushButton(
             ic("mdi.desktop-classic", t["text"]),
             "添加桌面快捷方式"
         )
         self.shortcut_btn.setIconSize(QSize(16, 16))
-        self.shortcut_btn.setFixedHeight(40)
+        self.shortcut_btn.setFixedHeight(button_height)
         self.shortcut_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.shortcut_btn.clicked.connect(self.create_desktop_shortcut)
 
@@ -2352,7 +3910,6 @@ class SettingsDialog(QDialog):
         self.shortcut_btn.setMinimumWidth(
             max(150, fm.horizontalAdvance(self.shortcut_btn.text()) + icon_w + 32)
         )
-        self.shortcut_btn.setMinimumHeight(max(30, fm.height() + 12))
         self.shortcut_btn.setSizePolicy(QSizePolicy.Policy.Minimum, QSizePolicy.Policy.Fixed)
 
         form.addRow("", self.shortcut_btn)
@@ -2365,6 +3922,7 @@ class SettingsDialog(QDialog):
         layout.addStretch(1)
 
         self._pending_accept = False
+        self._runtime_data_changed = False
 
         btns = QDialogButtonBox()
         self.cancel_btn = btns.addButton("取消", QDialogButtonBox.ButtonRole.RejectRole)
@@ -2373,6 +3931,8 @@ class SettingsDialog(QDialog):
 
         apply_dialog_primary_button_style(self.ok_btn)
         apply_dialog_secondary_button_style(self.cancel_btn)
+        self.ok_btn.setFixedHeight(button_height)
+        self.cancel_btn.setFixedHeight(button_height)
 
         self.ok_btn.clicked.connect(self.accept)
         self.cancel_btn.clicked.connect(self.reject)
@@ -2395,6 +3955,12 @@ class SettingsDialog(QDialog):
             os.startfile(p)
         except Exception:
             QDesktopServices.openUrl(QUrl.fromLocalFile(p))
+
+    def edit_runtime_data(self):
+        dlg = RuntimeDataDialog(self.db, self)
+        dlg.exec()
+        if dlg.data_changed:
+            self._runtime_data_changed = True
 
     def create_desktop_shortcut(self):
         try:
@@ -3009,7 +4575,11 @@ class AllLogsDialog(QDialog):
         self.task_id = task_id
         self.page = 0
         self.page_size = 100
+        self.total_pages = 1
         self._loading = False
+        self._applied_date_mode = "all"
+        self._applied_start_ts = None
+        self._applied_end_ts = None
 
         self.setWindowTitle("全部监控日志")
         self.resize(980, 720)
@@ -3080,34 +4650,41 @@ class AllLogsDialog(QDialog):
         self.date_mode_combo.addItem("单日", "single")
         self.date_mode_combo.addItem("日期范围", "range")
         self.date_mode_combo.setMinimumWidth(110)
+        self.date_mode_combo.setObjectName("dateModeCombo")
         date_row.addWidget(self.date_mode_combo)
 
-        self.start_date_edit = QDateEdit()
-        self.start_date_edit.setCalendarPopup(True)
-        self.start_date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.start_date_edit.setDate(QDate.currentDate().addDays(-7))
-        self.style_date_edit(self.start_date_edit)
+        today = date.today()
+        self.start_date_edit = DateTimeField(date_only=True)
+        self.start_date_edit.setMinimumWidth(190)
+        self.start_date_edit.set_date(today - timedelta(days=7))
         date_row.addWidget(self.start_date_edit)
 
         self.date_sep_lbl = QLabel("至")
         date_row.addWidget(self.date_sep_lbl)
 
-        self.end_date_edit = QDateEdit()
-        self.end_date_edit.setCalendarPopup(True)
-        self.end_date_edit.setDisplayFormat("yyyy-MM-dd")
-        self.end_date_edit.setDate(QDate.currentDate())
-        self.style_date_edit(self.end_date_edit)
+        self.end_date_edit = DateTimeField(date_only=True)
+        self.end_date_edit.setMinimumWidth(190)
+        self.end_date_edit.set_date(today)
         date_row.addWidget(self.end_date_edit)
+
+        self.search_btn = QPushButton(ic("mdi.magnify", t["text"]), "查询")
+        self.search_btn.setIconSize(QSize(16, 16))
+        self.search_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.search_btn.setAutoDefault(False)
+        self.search_btn.setFixedHeight(36)
+        self.search_btn.setToolTip("按当前日期条件查询日志")
+        date_row.addWidget(self.search_btn)
 
         date_row.addStretch()
         root.addLayout(date_row)
 
-        # 进程与分页
+        # 进程与页大小
         top = QHBoxLayout()
         top.setSpacing(8)
 
         top.addWidget(QLabel("进程筛选："))
         self.proc_combo = HoverComboBox()
+        self.proc_combo.setObjectName("logProcessCombo")
         self.proc_combo.addItem("全部进程", None)
         procs = self.db.get_processes(self.task_id, include_deleted=True)
         for p in procs:
@@ -3125,6 +4702,7 @@ class AllLogsDialog(QDialog):
         top.addSpacing(8)
         top.addWidget(QLabel("每页："))
         self.size_combo = HoverComboBox()
+        self.size_combo.setObjectName("logPageSizeCombo")
         for n in (50, 100, 200):
             self.size_combo.addItem(f"{n} 条", n)
         self.size_combo.setCurrentIndex(1)
@@ -3132,16 +4710,24 @@ class AllLogsDialog(QDialog):
         top.addWidget(self.size_combo)
         top.addStretch()
 
+        self.refresh_btn = QPushButton(ic("mdi.refresh", t["text"]), "刷新")
+        self.refresh_btn.setIconSize(QSize(16, 16))
+        self.refresh_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.refresh_btn.setAutoDefault(False)
+        self.refresh_btn.setFixedHeight(36)
+        self.refresh_btn.setToolTip("重新读取当前筛选条件下的监控日志")
+        top.addWidget(self.refresh_btn)
+        top.addSpacing(6)
+
         self.prev_btn = QPushButton(ic("mdi.chevron-left", t["text"]), "上一页")
         self.prev_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.next_btn = QPushButton(ic("mdi.chevron-right", t["text"]), "下一页")
         self.next_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         for b in (self.prev_btn, self.next_btn):
             b.setIconSize(QSize(16, 16))
-        top.addWidget(self.prev_btn)
+            b.setAutoDefault(False)
+            b.setFixedHeight(36)
         self.page_lbl = QLabel("")
-        top.addWidget(self.page_lbl)
-        top.addWidget(self.next_btn)
 
         root.addLayout(top)
 
@@ -3171,145 +4757,117 @@ class AllLogsDialog(QDialog):
         self.list.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         root.addWidget(self.list, 1)
 
-        btns = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        localize_dialog_buttons(btns)
-        btns.rejected.connect(self.reject)
-        root.addWidget(btns)
+        footer = QHBoxLayout()
+        footer.setSpacing(6)
+        footer.addStretch(1)
+        footer.addWidget(self.prev_btn)
+        footer.addWidget(self.page_lbl)
+        footer.addWidget(self.next_btn)
+        footer.addSpacing(8)
+        footer.addWidget(QLabel("跳至"))
+        self.goto_spin = QSpinBox()
+        self.goto_spin.setRange(1, 1)
+        self.goto_spin.setValue(1)
+        self.goto_spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.goto_spin.setFixedWidth(58)
+        self.goto_spin.setKeyboardTracking(False)
+        self.goto_spin.setAccelerated(True)
+        self.goto_spin.setToolTip("输入页码后按 Enter，或点击“跳转”")
+        self.goto_spin.setAccessibleName("跳转页码")
+        footer.addWidget(self.goto_spin)
+        footer.addWidget(QLabel("页"))
+        self.goto_btn = QPushButton("跳转")
+        self.goto_btn.setAutoDefault(False)
+        self.goto_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.goto_btn.setFixedHeight(36)
+        self.goto_btn.setToolTip("跳转到指定页面")
+        self.goto_btn.setAccessibleName("跳转到指定页面")
+        footer.addWidget(self.goto_btn)
+        root.addLayout(footer)
 
         self.prev_btn.clicked.connect(self.prev_page)
         self.next_btn.clicked.connect(self.next_page)
+        self.search_btn.clicked.connect(self.submit_date_filter)
+        self.refresh_btn.clicked.connect(self.refresh_logs)
+        self.goto_spin.valueChanged.connect(self.goto_page)
+        self.goto_spin.lineEdit().returnPressed.connect(self.goto_page)
+        self.goto_btn.clicked.connect(self.goto_page)
         self.proc_combo.currentIndexChanged.connect(self.on_filter_changed)
         self.size_combo.currentIndexChanged.connect(self.on_page_size_changed)
         self.date_mode_combo.currentIndexChanged.connect(self.on_date_mode_changed)
-        self.start_date_edit.dateChanged.connect(self.on_filter_changed)
-        self.end_date_edit.dateChanged.connect(self.on_filter_changed)
+        self.start_date_edit.edit.returnPressed.connect(self.submit_date_filter)
+        self.end_date_edit.edit.returnPressed.connect(self.submit_date_filter)
+        self.start_date_edit.edit.textChanged.connect(self._update_date_search_state)
+        self.end_date_edit.edit.textChanged.connect(self._update_date_search_state)
 
         self.on_date_mode_changed()
 
-        self.setStyleSheet(theme_qss())
-
-    def style_date_edit(self, date_edit: QDateEdit):
-        cal = date_edit.calendarWidget()
-        if cal is None:
-            return
-
-        t = theme()
-        cal.setGridVisible(False)
-        cal.setVerticalHeaderFormat(
-            QCalendarWidget.VerticalHeaderFormat.NoVerticalHeader
-        )
-        cal.setFirstDayOfWeek(
-            Qt.DayOfWeek.Monday
-            if self.db.get_setting("week_start", "mon") == "mon"
-            else Qt.DayOfWeek.Sunday
-        )
-
-        pal = cal.palette()
-        pal.setColor(QPalette.ColorRole.Window, QColor(t["card_bg"]))
-        pal.setColor(QPalette.ColorRole.WindowText, QColor(t["text"]))
-        pal.setColor(QPalette.ColorRole.Base, QColor(t["input_bg"]))
-        pal.setColor(QPalette.ColorRole.AlternateBase, QColor(t["panel"]))
-        pal.setColor(QPalette.ColorRole.Text, QColor(t["text"]))
-        pal.setColor(QPalette.ColorRole.Button, QColor(t["card_bg"]))
-        pal.setColor(QPalette.ColorRole.ButtonText, QColor(t["text"]))
-        pal.setColor(QPalette.ColorRole.Highlight, QColor(t["accent"]))
-        pal.setColor(QPalette.ColorRole.HighlightedText, QColor("#ffffff"))
-        cal.setPalette(pal)
-
-        header_fmt = QTextCharFormat()
-        header_fmt.setForeground(QColor(t["text_strong"]))
-        header_fmt.setFontWeight(QFont.Weight.Bold)
-        cal.setHeaderTextFormat(header_fmt)
-
-        weekday_fmt = QTextCharFormat()
-        weekday_fmt.setForeground(QColor(t["text"]))
-        for day in (
-                Qt.DayOfWeek.Monday,
-                Qt.DayOfWeek.Tuesday,
-                Qt.DayOfWeek.Wednesday,
-                Qt.DayOfWeek.Thursday,
-                Qt.DayOfWeek.Friday,
-        ):
-            cal.setWeekdayTextFormat(day, weekday_fmt)
-
-        weekend_fmt = QTextCharFormat()
-        weekend_fmt.setForeground(QColor(t["danger"]))
-        cal.setWeekdayTextFormat(Qt.DayOfWeek.Saturday, weekend_fmt)
-        cal.setWeekdayTextFormat(Qt.DayOfWeek.Sunday, weekend_fmt)
-
-        cal.setStyleSheet(f"""
-            QCalendarWidget QWidget#qt_calendar_navigationbar {{
-                background-color: {t['panel']};
-                border-bottom: 1px solid {t['border']};
-            }}
-            QCalendarWidget QToolButton {{
-                color: {t['text_strong']};
-                background-color: transparent;
-                border: none;
-                border-radius: 4px;
-                padding: 4px 6px;
-                font-weight: bold;
-            }}
-            QCalendarWidget QToolButton:hover {{
-                background-color: {t['tab_hover']};
-            }}
-            QCalendarWidget QMenu {{
-                background-color: {t['card_bg']};
-                color: {t['text']};
-                border: 1px solid {t['border']};
-            }}
-            QCalendarWidget QAbstractItemView {{
-                background-color: {t['card_bg']};
-                color: {t['text']};
-                selection-background-color: {t['accent']};
-                selection-color: #ffffff;
-                outline: none;
-            }}
-            QCalendarWidget QAbstractItemView:disabled {{
-                color: {t['text_soft']};
-            }}
+        self.setStyleSheet(theme_qss() + """
+            QComboBox#dateModeCombo,
+            QComboBox#logProcessCombo,
+            QComboBox#logPageSizeCombo {
+                min-height: 26px;
+            }
         """)
-
-        self._set_calendar_arrows(cal, t)
-        QTimer.singleShot(0, lambda c=cal, th=t: self._set_calendar_arrows(c, th))
-
-    def _set_calendar_arrows(self, cal: QCalendarWidget, th: dict):
-        try:
-            for btn in cal.findChildren(QToolButton):
-                name = (btn.objectName() or "").lower()
-                if "prev" in name:
-                    btn.setArrowType(Qt.ArrowType.NoArrow)
-                    btn.setIcon(ic("mdi.chevron-left", th["text_strong"]))
-                    btn.setIconSize(QSize(16, 16))
-                    btn.setText("")
-                elif "next" in name:
-                    btn.setArrowType(Qt.ArrowType.NoArrow)
-                    btn.setIcon(ic("mdi.chevron-right", th["text_strong"]))
-                    btn.setIconSize(QSize(16, 16))
-                    btn.setText("")
-        except Exception:
-            pass
 
     def current_proc_id(self):
         data = self.proc_combo.currentData()
         return data if isinstance(data, int) else None
 
     def current_date_filter(self):
+        return self._applied_start_ts, self._applied_end_ts
+
+    def _date_fields_valid(self) -> bool:
         mode = self.date_mode_combo.currentData()
         if mode == "all":
-            return None, None
+            return True
+        if not self.start_date_edit.is_valid():
+            return False
+        return mode == "single" or self.end_date_edit.is_valid()
 
-        sd = self.start_date_edit.date()
-        start_d = date(sd.year(), sd.month(), sd.day())
+    def _update_date_search_state(self, *_args):
+        if hasattr(self, "search_btn"):
+            self.search_btn.setEnabled(self._date_fields_valid())
 
-        if mode == "single":
-            return day_start_ts(start_d), day_end_ts(start_d)
+    def submit_date_filter(self, *_args):
+        self._apply_date_filter(reset_page=True)
 
-        ed = self.end_date_edit.date()
-        end_d = date(ed.year(), ed.month(), ed.day())
-        if end_d < start_d:
-            start_d, end_d = end_d, start_d
-        return day_start_ts(start_d), day_end_ts(end_d)
+    def _apply_date_filter(self, reset_page: bool):
+        if self._loading:
+            return False
+        mode = self.date_mode_combo.currentData()
+        if not self._date_fields_valid():
+            self._update_date_search_state()
+            if mode in ("single", "range") and not self.start_date_edit.is_valid():
+                self.start_date_edit.edit.setFocus()
+            elif mode == "range" and not self.end_date_edit.is_valid():
+                self.end_date_edit.edit.setFocus()
+            return False
+
+        start_ts = None
+        end_ts = None
+        if mode != "all":
+            start_d = self.start_date_edit.date_value()
+            if mode == "single":
+                end_d = start_d
+            else:
+                end_d = self.end_date_edit.date_value()
+                if end_d < start_d:
+                    start_d, end_d = end_d, start_d
+            start_ts = day_start_ts(start_d)
+            end_ts = day_end_ts(end_d)
+
+        self._applied_date_mode = mode
+        self._applied_start_ts = start_ts
+        self._applied_end_ts = end_ts
+        if reset_page:
+            self.page = 0
+        self.load_page()
+        return True
+
+    def refresh_logs(self, *_args):
+        if not self._loading:
+            self.load_page()
 
     def on_date_mode_changed(self):
         if self._loading:
@@ -3320,7 +4878,9 @@ class AllLogsDialog(QDialog):
         self.start_date_edit.setVisible(show_start)
         self.end_date_edit.setVisible(show_end)
         self.date_sep_lbl.setVisible(show_end)
-        self.on_filter_changed()
+        self.search_btn.setVisible(mode in ("single", "range"))
+        self._update_date_search_state()
+        self._apply_date_filter(reset_page=True)
 
     def on_filter_changed(self):
         if self._loading:
@@ -3354,6 +4914,36 @@ class AllLogsDialog(QDialog):
         if self.page + 1 < total_pages:
             self.page += 1
             self.load_page()
+
+    def _sync_page_jump(self, total_pages):
+        """同步可跳转页码范围，只有多页时才允许输入和跳转。"""
+        self.total_pages = max(1, int(total_pages))
+        enabled = self.total_pages > 1
+        self.goto_spin.blockSignals(True)
+        self.goto_spin.setRange(1, self.total_pages)
+        self.goto_spin.setValue(self.page + 1)
+        self.goto_spin.blockSignals(False)
+        self.goto_spin.setEnabled(enabled)
+        self.goto_btn.setEnabled(enabled)
+        self.goto_spin.setToolTip(
+            f"输入 1–{self.total_pages} 的页码后按 Enter，或点击“跳转”"
+            if enabled else "当前只有一页"
+        )
+
+    def goto_page(self, *_args):
+        if self._loading:
+            return
+        self.goto_spin.interpretText()
+        total_pages = max(1, self.total_pages)
+        target = max(1, min(self.goto_spin.value(), total_pages))
+        self.goto_spin.blockSignals(True)
+        self.goto_spin.setValue(target)
+        self.goto_spin.blockSignals(False)
+        if target - 1 == self.page:
+            self._sync_page_jump(total_pages)
+            return
+        self.page = target - 1
+        self.load_page()
 
     def load_page(self):
         self._loading = True
@@ -3421,6 +5011,7 @@ class AllLogsDialog(QDialog):
             )
             self.prev_btn.setEnabled(self.page > 0)
             self.next_btn.setEnabled(self.page + 1 < total_pages)
+            self._sync_page_jump(total_pages)
         finally:
             self._loading = False
 
@@ -7830,6 +9421,47 @@ class DialogTitleBarFilter(QObject):
         return super().eventFilter(obj, event)
 
 
+class NativeCloseButtonCursorFilter(QAbstractNativeEventFilter):
+    """Windows 原生标题栏关闭按钮悬停时使用手形指针。"""
+
+    WM_SETCURSOR = 0x0020
+    HTCLOSE = 20
+    IDC_HAND = 32649
+
+    def __init__(self):
+        super().__init__()
+        self._msg_type = None
+        self._hand_cursor = None
+        if os.name == "nt":
+            try:
+                import ctypes.wintypes as wintypes
+                self._msg_type = wintypes.MSG
+                self._hand_cursor = ctypes.windll.user32.LoadCursorW(
+                    None, self.IDC_HAND
+                )
+            except Exception:
+                self._msg_type = None
+                self._hand_cursor = None
+
+    def nativeEventFilter(self, eventType, message):
+        if self._msg_type is None or self._hand_cursor is None:
+            return False, 0
+        try:
+            if bytes(eventType) not in (
+                    b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+                return False, 0
+            msg = self._msg_type.from_address(int(message))
+            if (
+                msg.message == self.WM_SETCURSOR
+                and (int(msg.lParam) & 0xFFFF) == self.HTCLOSE
+            ):
+                ctypes.windll.user32.SetCursor(self._hand_cursor)
+                return True, 0
+        except Exception:
+            pass
+        return False, 0
+
+
 def _get_real_exe_path() -> str:
     if os.name == "nt":
         try:
@@ -8739,6 +10371,10 @@ class MainWindow(QMainWindow):
                     w.reload_settings()
                 except Exception:
                     pass
+                try:
+                    w.diary.refresh_loaded_in_place()
+                except Exception:
+                    pass
             if getattr(w, "_theme_dirty", False):
                 w.apply_theme_sync()
                 w._theme_dirty = False
@@ -8991,7 +10627,10 @@ class MainWindow(QMainWindow):
 
     def open_settings(self):
         dlg = SettingsDialog(self.db, self)
-        if dlg.exec() != QDialog.DialogCode.Accepted:
+        result = dlg.exec()
+        if getattr(dlg, "_runtime_data_changed", False):
+            self._refresh_after_runtime_data_change()
+        if result != QDialog.DialogCode.Accepted:
             return
 
         cur = self.tab_widget.currentWidget()
@@ -9008,6 +10647,22 @@ class MainWindow(QMainWindow):
         current_dir = os.path.dirname(os.path.abspath(self.db.path))
         if new_dir and os.path.abspath(new_dir) != os.path.abspath(current_dir):
             self.handle_db_location_change(new_dir)
+
+    def _refresh_after_runtime_data_change(self):
+        """运行时间明细被编辑后，立即刷新当前页并把其它页标记为待刷新。"""
+        cur = self.tab_widget.currentWidget()
+        for page in self.pages.values():
+            if page is cur:
+                try:
+                    page.reload_settings()
+                except Exception:
+                    pass
+                try:
+                    page.diary.refresh_loaded_in_place()
+                except Exception:
+                    pass
+            else:
+                page._settings_dirty = True
 
     def get_last_task_id(self):
         raw = self.db.get_setting("ui_state_global", "")
@@ -9385,6 +11040,8 @@ def main_gui():
     app.installEventFilter(hover_filter)
     dialog_title_filter = DialogTitleBarFilter(app)
     app.installEventFilter(dialog_title_filter)
+    native_close_cursor_filter = NativeCloseButtonCursorFilter()
+    app.installNativeEventFilter(native_close_cursor_filter)
 
     if db.recovered:
         show_message(

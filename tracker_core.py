@@ -5,13 +5,14 @@ import sys
 import time
 import ctypes
 import sqlite3
+import math
 from datetime import datetime, date, timedelta
 from typing import List, Dict, Tuple, Optional
 
 import psutil
 
 APP_NAME = "WorkTracker"
-APP_VERSION = "1.7.4"
+APP_VERSION = "1.8.0"
 
 CURRENT_SCHEMA_VERSION = 4
 
@@ -830,6 +831,135 @@ class DB:
             end = min(now, r["start_ts"] + 2.0)
             self.conn.execute("UPDATE sessions SET end_ts=? WHERE id=?", (end, r["id"]))
         self.conn.commit()
+
+    def list_runtime_sessions(
+            self,
+            task_id: Optional[int] = None,
+            process_id: Optional[int] = None,
+    ):
+        """返回全部监控进程的运行时段，包含任务名与进程别名。"""
+        sql = """
+            SELECT s.id, s.task_id, s.process_id, s.start_ts, s.end_ts,
+                   t.name AS task_name,
+                   p.name AS process_name,
+                   COALESCE(p.alias, '') AS process_alias,
+                   COALESCE(p.deleted, 0) AS process_deleted
+            FROM sessions AS s
+            JOIN tasks AS t ON t.id = s.task_id
+            JOIN processes AS p ON p.id = s.process_id
+        """
+        conditions = []
+        params = []
+        if task_id is not None:
+            conditions.append("s.task_id=?")
+            params.append(int(task_id))
+        if process_id is not None:
+            conditions.append("s.process_id=?")
+            params.append(int(process_id))
+        if conditions:
+            sql += " WHERE " + " AND ".join(conditions)
+        sql += " ORDER BY s.start_ts DESC, s.id DESC"
+        return self.conn.execute(sql, params).fetchall()
+
+    def _validate_runtime_values(
+            self,
+            task_id: int,
+            process_id: int,
+            start_ts: float,
+            end_ts: Optional[float],
+    ):
+        task = self.get_task(int(task_id))
+        if task is None:
+            raise ValueError("所选任务不存在")
+        proc = self.conn.execute(
+            "SELECT id, task_id FROM processes WHERE id=?",
+            (int(process_id),),
+        ).fetchone()
+        if proc is None:
+            raise ValueError("所选追踪进程不存在")
+        if int(proc["task_id"]) != int(task_id):
+            raise ValueError("所选追踪进程不属于该任务")
+        try:
+            start = float(start_ts)
+            end = None if end_ts is None else float(end_ts)
+        except (TypeError, ValueError):
+            raise ValueError("开始时间和结束时间必须是有效的时间")
+        if not math.isfinite(start) or (end is not None and not math.isfinite(end)):
+            raise ValueError("开始时间和结束时间必须是有效的时间")
+        if end is not None and end <= start:
+            raise ValueError("结束时间必须晚于开始时间")
+        return start, end
+
+    def add_runtime_session(
+            self,
+            task_id: int,
+            process_id: int,
+            start_ts: float,
+            end_ts: float,
+    ) -> int:
+        """新增一条运行时段；时间使用 Unix 时间戳（秒）。"""
+        start, end = self._validate_runtime_values(
+            task_id, process_id, start_ts, end_ts
+        )
+        try:
+            cur = self.conn.execute(
+                "INSERT INTO sessions(task_id,process_id,start_ts,end_ts) "
+                "VALUES(?,?,?,?)",
+                (int(task_id), int(process_id), start, end),
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return int(cur.lastrowid)
+
+    def update_runtime_session(
+            self,
+            session_id: int,
+            task_id: int,
+            process_id: int,
+            start_ts: float,
+            end_ts: float,
+    ):
+        """修改一条运行时段。只更新 sessions，不会改动日志或日记。"""
+        start, end = self._validate_runtime_values(
+            task_id, process_id, start_ts, end_ts
+        )
+        try:
+            cur = self.conn.execute(
+                "UPDATE sessions SET task_id=?, process_id=?, start_ts=?, end_ts=? "
+                "WHERE id=?",
+                (int(task_id), int(process_id), start, end, int(session_id)),
+            )
+            if cur.rowcount == 0:
+                raise ValueError("要修改的运行记录不存在，可能已被删除")
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+
+    def delete_runtime_sessions(self, session_ids) -> int:
+        """删除一条或多条运行时段，返回实际删除的行数。"""
+        ids = []
+        for value in session_ids or []:
+            try:
+                ids.append(int(value))
+            except (TypeError, ValueError):
+                continue
+        ids = list(dict.fromkeys(ids))
+        if not ids:
+            return 0
+        placeholders = ",".join("?" for _ in ids)
+        try:
+            cur = self.conn.execute(
+                f"DELETE FROM sessions WHERE id IN ({placeholders})",
+                ids,
+            )
+            self.conn.commit()
+        except Exception:
+            self.conn.rollback()
+            raise
+        return int(cur.rowcount)
 
     def create_fg_session(self, task_id: int, process_id: int, start_ts: float) -> int:
         cur = self.conn.execute(
